@@ -4,7 +4,22 @@ obj/
 App/
 
 # Dados do usuário (logins, cookies, estado) — NUNCA versionar
+# Pasta inteira de dados, em qualquer lugar do projeto:
 data/
+# Reforço caso o app seja executado de outra pasta:
+state.json
+state.json.tmp
+state.json.bad
+WebView2/
+EBWebView/
+WV2Profile_*/
+*.ldb
+*.log
+Cookies
+Cookies-journal
+Local Storage/
+IndexedDB/
+Session Storage/
 
 # IDE
 .vs/
