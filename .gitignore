@@ -1,0 +1,13 @@
+# Build
+bin/
+obj/
+App/
+
+# Dados do usuário (logins, cookies, estado) — NUNCA versionar
+data/
+
+# IDE
+.vs/
+.vscode/
+*.user
+.claude/
