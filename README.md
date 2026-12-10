@@ -9,7 +9,11 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 - **Até 4 contas isoladas.** Cada aba usa um perfil próprio, com cookies, localStorage, IndexedDB e cache separados e persistentes.
 - **Abas ou grade 2x2**, alternando com o botão ou com `Ctrl+G`.
 - **Memória.** Ao reabrir, cada conta continua logada e na página onde estava. Aba ativa, modo, tamanho e posição da janela também são restaurados.
-- **Contas em 2º plano rodando a todo vapor (⚡).** Desliga o "congelamento" de timers e da renderização que os navegadores aplicam em abas escondidas. O modo economia faz as contas fora da tela pararem de desenhar e usarem menos memória.
+- **Leve de verdade.** Contas fora da tela ficam ocultas: não desenham nada, mas o jogo continua rodando. Num teste com 4 contas, o uso de CPU caiu de ~45% para ~4,5% do PC.
+- **Limite de FPS** para a conta ativa (padrão 30) e para as outras (padrão 10). Ele vale para o loop de desenho do jogo e para as animações CSS decorativas em loop, e se ajusta no ⚙.
+- **Economia máxima (⚙).** Deixa o motor frear os timers das contas escondidas, como o Edge faz com abas em 2º plano.
+- **⚡ Todas desenhando.** Opcional: as contas fora da tela continuam desenhando. Gasta bem mais CPU.
+- **🔴 Selo de notificação.** Quando uma conta toca um som e você não está olhando para ela, aparece um selo vermelho com a quantidade de sons na aba. O total também aparece no título da janela, e funciona mesmo com a conta no mudo.
 - **Nome e cor por conta.** Basta clicar com o botão direito na aba.
 - **Zoom por conta, separado para abas e grade.** Por exemplo, 100% nas abas e 60% na grade.
 - **Mudo por conta**, recarregar uma conta ou todas, e barra de endereço.
@@ -42,6 +46,17 @@ dotnet publish -c Release -o ..\App
 ```
 
 Na primeira execução, o app pede a URL do jogo. Ela pode ser trocada depois em ⚙ → *Alterar URL do jogo*.
+
+## Diagnóstico de desempenho
+
+Para descobrir o que cada conta está gastando, abra o app com `--diagnostico` e rode o medidor. Ele precisa do [Node.js](https://nodejs.org) 22 ou mais recente.
+
+```powershell
+App\PokeIdleMulti.exe --diagnostico
+node tools\diagnostico.mjs 15
+```
+
+O medidor mostra, por conta, o tempo gasto com JavaScript, layout e estilo, as mensagens WebSocket por segundo, as animações e as funções que mais gastam. Nesse modo o app abre uma porta de depuração **apenas local** (127.0.0.1:9222). Use só para medir e depois reabra o app normalmente.
 
 ## Onde ficam os dados
 

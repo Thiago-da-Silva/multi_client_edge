@@ -29,7 +29,13 @@ public class AppState
     public int SlotCount { get; set; } = MaxSlots;
     public int ActiveSlot { get; set; }
     public bool GridMode { get; set; }
-    public bool KeepAllActive { get; set; } = true;
+    public bool KeepAllActive { get; set; } = false;
+    /// <summary>Deixa o motor frear timers das contas escondidas (como abas em 2º plano no Edge). Requer reiniciar.</summary>
+    public bool MaxEconomy { get; set; }
+    /// <summary>FPS máximo da conta que você está olhando (0 = sem limite).</summary>
+    public int ActiveFps { get; set; } = 30;
+    /// <summary>FPS máximo das outras contas: na grade, atrás da aba ativa ou com o app minimizado (0 = sem limite).</summary>
+    public int OtherFps { get; set; } = 10;
 
     public int WinX { get; set; }
     public int WinY { get; set; }
@@ -69,6 +75,8 @@ public class AppState
             slot.ZoomGrid = Math.Clamp(slot.ZoomGrid, 0.25, 3);
         }
         ActiveSlot = Math.Clamp(ActiveSlot, 0, SlotCount - 1);
+        ActiveFps = Math.Clamp(ActiveFps, 0, 240);
+        OtherFps = Math.Clamp(OtherFps, 0, 240);
     }
 
     public void Save()

@@ -6,12 +6,20 @@ namespace PokeIdleMulti;
 
 public class MainForm : Form
 {
-    // Impede o motor de "congelar" timers e renderização das contas que não estão em primeiro plano.
-    const string BrowserArgs =
+    // Normal: impede o motor de "frear" timers e processos das contas que não estão em primeiro plano.
+    const string BrowserArgsNormal =
         "--disable-background-timer-throttling " +
         "--disable-renderer-backgrounding " +
         "--disable-backgrounding-occluded-windows " +
         "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling";
+
+    // Economia máxima: deixa o motor frear as contas escondidas como o Edge faz com abas em 2º plano
+    // (timers no máximo ~1x por segundo, prioridade baixa). Só evita o congelamento pesado de 1x por minuto.
+    const string BrowserArgsMaxEconomy =
+        "--disable-features=IntensiveWakeUpThrottling";
+
+    string BrowserArgs => (state.MaxEconomy ? BrowserArgsMaxEconomy : BrowserArgsNormal) +
+        (Program.Diagnostic ? " --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222" : "");
 
     static readonly Color BarColor = Color.FromArgb(32, 33, 36);
     static readonly Color ButtonColor = Color.FromArgb(48, 49, 52);
@@ -25,6 +33,9 @@ public class MainForm : Form
         public Panel Host;
         public WebView2 View;
         public Button Tab;
+        public int Alerts; // sons tocados enquanto você não estava olhando esta conta
+        public int AppliedFps = -1;
+        public string FpsScriptId;
         public CoreWebView2 Core; // null até inicializar
     }
 
@@ -44,7 +55,7 @@ public class MainForm : Form
     {
         state = AppState.Load();
 
-        Text = "PokeIdle Multi";
+        Text = "PokeIdle Multi" + (Program.Diagnostic ? "  [DIAGNÓSTICO]" : "");
         BackColor = ContentColor;
         Font = new Font("Segoe UI", 9f);
         MinimumSize = new Size(640, 400);
@@ -102,6 +113,9 @@ public class MainForm : Form
             var slot = new Slot { Index = i, S = state.Slots[i] };
             slot.Tab = MakeButton("", $"Ctrl+{i + 1}  •  botão direito: renomear, cor…", (_, _) => SetActive(idx), 110);
             slot.Tab.ContextMenuStrip = BuildTabMenu(idx);
+            slot.Tab.TextAlign = ContentAlignment.MiddleLeft;
+            slot.Tab.Padding = new Padding(4, 0, 26, 0); // espaço à direita para o selo
+            slot.Tab.Paint += (_, e) => DrawBadge(slot, e.Graphics);
             slot.Host = new Panel { BackColor = ContentColor, Bounds = content.ClientRectangle };
             slot.View = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = ContentColor };
             slot.Host.Controls.Add(slot.View);
@@ -119,6 +133,10 @@ public class MainForm : Form
 
         Shown += async (_, _) => await InitAsync();
         FormClosing += (_, _) => { CaptureWindow(); SaveNow(); };
+        // Voltou para a janela: a conta que está na tela já foi "vista".
+        Activated += (_, _) => ClearAlerts(Active);
+        // Minimizou: nenhuma conta está sendo vista, todas caem para o FPS reduzido (e voltam ao restaurar).
+        Resize += (_, _) => ApplyFpsAll();
 
         UpdateTabs();
         UpdateToolbar();
@@ -165,6 +183,11 @@ public class MainForm : Form
                 continue;
             }
             SetupSlot(slot);
+            await ApplyFpsAsync(slot); // limite de FPS registrado ANTES de carregar o jogo
+            // Diagnóstico: marca cada página com o número da conta, para o script de medição saber quem é quem.
+            if (Program.Diagnostic)
+                await slot.Core.AddScriptToExecuteOnDocumentCreatedAsync($"window.__pmConta = {slot.Index + 1};");
+            Navigate(slot, string.IsNullOrEmpty(slot.S.Url) ? state.HomeUrl : slot.S.Url);
         }
 
         initializing = false;
@@ -179,6 +202,16 @@ public class MainForm : Form
         slot.Core = core;
         core.Settings.IsStatusBarEnabled = false;
         core.IsMuted = slot.S.Muted;
+
+        // Cada vez que a conta COMEÇA a tocar som (mesmo no mudo) e você não está olhando para ela,
+        // soma um alerta no selo da aba.
+        core.IsDocumentPlayingAudioChanged += (_, _) =>
+        {
+            if (!core.IsDocumentPlayingAudio || IsWatching(slot)) return;
+            slot.Alerts++;
+            slot.Tab.Invalidate();
+            UpdateTitle();
+        };
 
         slot.View.SourceChanged += (_, _) =>
         {
@@ -217,7 +250,124 @@ public class MainForm : Form
         };
 
         ApplyZoom(slot);
-        Navigate(slot, string.IsNullOrEmpty(slot.S.Url) ? state.HomeUrl : slot.S.Url);
+    }
+
+    // ================= Limite de FPS =================
+    // A grade mostra 4 jogos desenhando a 60+ quadros por segundo ao mesmo tempo: é isso que pesa
+    // na CPU/GPU. Este script, injetado em cada página, limita o requestAnimationFrame (o "loop de
+    // desenho" dos jogos) a N quadros por segundo. Timers (setInterval/setTimeout) não são tocados,
+    // então a lógica do jogo continua rodando normalmente — só desenha menos vezes.
+    const string FpsScript = """
+        (() => {
+          if (window.__pmSetFps) { window.__pmSetFps(__FPS__); return; }
+          const nativeRaf = window.requestAnimationFrame.bind(window);
+          let fps = __FPS__, last = 0, scheduled = false, nextId = 1, queue = new Map();
+          function run(ts) {
+            scheduled = false;
+            if (!queue.size) return;
+            const min = fps > 0 ? 1000 / fps : 0;
+            if (min && ts - last < min - 2) { schedule(min - (ts - last)); return; }
+            last = ts;
+            const cbs = queue; queue = new Map();
+            cbs.forEach(cb => { try { cb(ts); } catch (e) { setTimeout(() => { throw e; }); } });
+          }
+          function schedule(delay) {
+            if (scheduled) return;
+            scheduled = true;
+            if (document.hidden) {
+              // Conta escondida: o navegador não desenha nada, mas o loop do jogo continua
+              // rodando devagar (2x por segundo) para a lógica não parar.
+              setTimeout(() => run(performance.now()), Math.max(delay, 500));
+              return;
+            }
+            // Espera com timer (não pede quadros ao compositor enquanto espera) e só então pede um quadro.
+            if (delay > 4) setTimeout(() => nativeRaf(run), delay - 4); else nativeRaf(run);
+          }
+          // Ficou escondida com um quadro pendente: o quadro nativo não viria mais, então reagenda.
+          document.addEventListener('visibilitychange', () => {
+            if (document.hidden && queue.size) { scheduled = false; schedule(0); }
+          });
+          window.requestAnimationFrame = cb => { const id = nextId++; queue.set(id, cb); schedule(0); return id; };
+          window.cancelAnimationFrame = id => { queue.delete(id); };
+
+          // Animações CSS decorativas em loop infinito (brilhos, pulsos, selos pulando) fazem o navegador
+          // recalcular estilo/layout a cada quadro da tela (~110x/s medido). Aqui elas são "pausadas" e
+          // avançadas manualmente no mesmo FPS do limite. Animações finitas (efeitos de um evento) não mudam.
+          // Tempo "virtual" de cada animação capturada (guardado aqui para não precisar ler do navegador:
+          // ler currentTime/playState logo depois de escrever força um recálculo de estilo a cada animação).
+          const captured = new Map();
+          let lastTick = performance.now(), lastScan = 0;
+          function animTick() {
+            const now = performance.now(), dt = now - lastTick;
+            lastTick = now;
+            if (fps > 0 && document.getAnimations) {
+              // 1) Só leituras: novas animações em loop e limpeza das que o jogo mudou/removeu.
+              if (now - lastScan > 500) {
+                lastScan = now;
+                for (const a of document.getAnimations()) {
+                  if (a.playState === 'running' && !captured.has(a) &&
+                      a.effect && a.effect.getComputedTiming().iterations === Infinity) {
+                    captured.set(a, a.currentTime ?? 0);
+                  }
+                }
+                for (const a of captured.keys()) {
+                  const st = a.playState;
+                  if ((st !== 'paused' && st !== 'running') || !a.effect?.target?.isConnected) captured.delete(a);
+                }
+              }
+              // 2) Só escritas: pausa as novas e avança todas de uma vez (um único recálculo no próximo quadro).
+              if (!document.hidden) {
+                for (const [a, t] of captured) {
+                  const next = t + dt * a.playbackRate;
+                  captured.set(a, next);
+                  a.pause();
+                  a.currentTime = next;
+                }
+              }
+            }
+            setTimeout(animTick, fps > 0 ? 1000 / fps : 1000);
+          }
+          setTimeout(animTick, 1000);
+
+          window.__pmSetFps = v => {
+            fps = v;
+            if (v === 0) { // sem limite: devolve as animações ao navegador
+              for (const a of captured.keys()) if (a.playState === 'paused') a.play();
+              captured.clear();
+            }
+          };
+        })();
+        """;
+
+    /// <summary>A conta que você está olhando usa o FPS "ativo"; as outras, o FPS reduzido. 0 = sem limite.</summary>
+    int TargetFps(Slot s) =>
+        s == Active && WindowState != FormWindowState.Minimized ? state.ActiveFps : state.OtherFps;
+
+    async Task ApplyFpsAsync(Slot s)
+    {
+        if (s.Core == null) return;
+        int fps = TargetFps(s);
+        if (fps == s.AppliedFps) return;
+        s.AppliedFps = fps;
+        try
+        {
+            // Script para as próximas páginas/frames (recarregar, trocar de página)...
+            var id = await s.Core.AddScriptToExecuteOnDocumentCreatedAsync(FpsScript.Replace("__FPS__", fps.ToString()));
+            if (s.AppliedFps != fps) { s.Core.RemoveScriptToExecuteOnDocumentCreated(id); return; } // mudou no meio
+            if (s.FpsScriptId != null) s.Core.RemoveScriptToExecuteOnDocumentCreated(s.FpsScriptId);
+            s.FpsScriptId = id;
+            // ...e ajuste imediato na página que já está aberta.
+            await s.Core.ExecuteScriptAsync($"window.__pmSetFps && window.__pmSetFps({fps})");
+        }
+        catch
+        {
+            s.AppliedFps = -1; // tenta de novo na próxima mudança
+        }
+    }
+
+    void ApplyFpsAll()
+    {
+        foreach (var s in slots) _ = ApplyFpsAsync(s);
     }
 
     // ================= Layout =================
@@ -243,6 +393,8 @@ public class MainForm : Form
                 s.Host.Padding = new Padding(2);
                 s.Host.BackColor = s == Active ? ParseColor(s.S.Color) : ContentColor;
                 s.Host.Visible = true;
+                s.View.Visible = true;
+                SetPageVisible(s, true);
             }
         }
         else
@@ -252,9 +404,13 @@ public class MainForm : Form
                 s.Host.Bounds = r;
                 s.Host.Padding = Padding.Empty;
                 s.Host.BackColor = ContentColor;
-                // "Todas ativas": as outras ficam empilhadas atrás, ainda renderizando.
-                // Modo economia: as outras ficam ocultas (não desenham, gastam menos CPU/GPU).
-                s.Host.Visible = s == Active || state.KeepAllActive || initializing;
+                // "Todas desenhando" (⚡): as outras ficam empilhadas atrás, ainda desenhando.
+                // Padrão: as outras ficam ocultas — não desenham nada (economiza CPU/GPU),
+                // mas o jogo continua rodando (timers livres + loop emulado a 2x/seg).
+                bool show = s == Active || state.KeepAllActive || initializing;
+                s.Host.Visible = show;
+                s.View.Visible = show;
+                SetPageVisible(s, show);
             }
             Active.Host.BringToFront();
         }
@@ -262,6 +418,23 @@ public class MainForm : Form
         content.ResumeLayout();
         foreach (var s in slots) ApplyZoom(s);
         ApplyMemoryTargets();
+        ApplyFpsAll();
+    }
+
+    // O controle WinForms do WebView2 não expõe o controlador; sem avisá-lo diretamente, a página
+    // escondida continuava "visible" (medido) e o motor seguia desenhando e recalculando layout.
+    static readonly System.Reflection.FieldInfo ControllerField =
+        typeof(WebView2).GetField("_coreWebView2Controller",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    void SetPageVisible(Slot s, bool visible)
+    {
+        if (ControllerField?.GetValue(s.View) is CoreWebView2Controller ctl)
+        {
+            if (ctl.IsVisible != visible) ctl.IsVisible = visible;
+            if (Program.Diagnostic && s.Core != null)
+                _ = s.Core.ExecuteScriptAsync($"window.__pmCtlVisible = {(ctl.IsVisible ? "true" : "false")}");
+        }
     }
 
     void ApplyMemoryTargets()
@@ -282,6 +455,7 @@ public class MainForm : Form
     {
         if (index < 0 || index >= slots.Count) return;
         state.ActiveSlot = index;
+        ClearAlerts(slots[index]);
         dirty = true;
         UpdateTabs();
         LayoutSlots();
@@ -386,6 +560,54 @@ public class MainForm : Form
         LayoutSlots();
     }
 
+    // ================= Alertas de som =================
+
+    /// <summary>Você está de fato vendo esta conta agora? (aba ativa + janela em foco e não minimizada)</summary>
+    bool IsWatching(Slot s) =>
+        s == Active && ActiveForm == this && WindowState != FormWindowState.Minimized;
+
+    void ClearAlerts(Slot s)
+    {
+        if (s.Alerts == 0) return;
+        s.Alerts = 0;
+        s.Tab.Invalidate();
+        UpdateTitle();
+    }
+
+    void UpdateTitle()
+    {
+        int total = slots.Sum(s => s.Alerts);
+        Text = (total > 0 ? $"({total}) PokeIdle Multi" : "PokeIdle Multi") +
+               (Program.Diagnostic ? "  [DIAGNÓSTICO]" : "");
+    }
+
+    static readonly Color BadgeColor = Color.FromArgb(229, 57, 53);
+    static readonly Font BadgeFont = new("Segoe UI", 7.5f, FontStyle.Bold);
+
+    void DrawBadge(Slot s, Graphics g)
+    {
+        if (s.Alerts <= 0) return;
+        string text = s.Alerts > 99 ? "99+" : s.Alerts.ToString();
+        var size = TextRenderer.MeasureText(g, text, BadgeFont, Size.Empty, TextFormatFlags.NoPadding);
+        int h = 16, w = Math.Max(h, size.Width + 8);
+        var rect = new Rectangle(s.Tab.Width - w - 5, (s.Tab.Height - h) / 2, w, h);
+
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+        {
+            int d = h; // cantos totalmente arredondados (pílula / círculo)
+            path.AddArc(rect.X, rect.Y, d, d, 90, 180);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 180);
+            path.CloseFigure();
+            using var brush = new SolidBrush(BadgeColor);
+            using var pen = new Pen(Color.White, 1.2f);
+            g.FillPath(brush, path);
+            g.DrawPath(pen, path);
+        }
+        TextRenderer.DrawText(g, text, BadgeFont, rect, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
     // ================= Atalhos =================
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -433,8 +655,8 @@ public class MainForm : Form
         keepActiveButton.BackColor = state.KeepAllActive ? Color.FromArgb(180, 140, 20) : ButtonColor;
         keepActiveButton.ForeColor = state.KeepAllActive ? Color.Black : Color.Gray;
         tips.SetToolTip(keepActiveButton, state.KeepAllActive
-            ? "Todas ativas: as contas fora da tela continuam rodando a todo vapor.\nClique para o modo economia (contas fora da tela param de desenhar e usam menos memória)."
-            : "Modo economia: contas fora da tela não desenham e usam menos memória (os timers continuam).\nClique para manter todas ativas.");
+            ? "⚡ LIGADO: as contas fora da tela continuam DESENHANDO (gasta bem mais CPU/GPU).\nClique para desligar: elas param de desenhar, mas o jogo continua rodando."
+            : "⚡ desligado (recomendado): contas fora da tela não desenham, mas o jogo continua rodando.\nClique para fazê-las continuar desenhando (gasta bem mais CPU/GPU).");
         if (!address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
     }
 
@@ -494,12 +716,56 @@ public class MainForm : Form
         }
         m.Items.Add(count);
         m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(BuildFpsMenu("FPS da conta ativa", new[] { 0, 60, 30, 20 },
+            () => state.ActiveFps, v => state.ActiveFps = v));
+        m.Items.Add(BuildFpsMenu("FPS das outras contas", new[] { 30, 15, 10, 5, 2 },
+            () => state.OtherFps, v => state.OtherFps = v));
+        var maxEco = new ToolStripMenuItem("Economia máxima (contas escondidas mais lentas)")
+        {
+            Checked = state.MaxEconomy,
+            ToolTipText = "Deixa o motor frear as contas escondidas como o Edge faz com abas em 2º plano\n" +
+                          "(timers ~1x por segundo). Gasta bem menos CPU, mas se o jogo depender do\n" +
+                          "navegador para progredir, as contas escondidas podem progredir mais devagar.",
+        };
+        maxEco.Click += (_, _) =>
+        {
+            state.MaxEconomy = !state.MaxEconomy;
+            maxEco.Checked = state.MaxEconomy;
+            SaveNow();
+            MessageBox.Show(this, "Feche e abra o app para aplicar.", "PokeIdle Multi",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
+        m.Items.Add(maxEco);
+        m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Abrir pasta de dados", null, (_, _) =>
         {
             Directory.CreateDirectory(AppState.DataDir);
             Process.Start("explorer.exe", AppState.DataDir);
         });
         return m;
+    }
+
+    ToolStripMenuItem BuildFpsMenu(string title, int[] options, Func<int> get, Action<int> set)
+    {
+        var menu = new ToolStripMenuItem(title);
+        foreach (var value in options)
+        {
+            var item = new ToolStripMenuItem(value == 0 ? "Sem limite" : $"{value} FPS") { Tag = value };
+            item.Click += (_, _) =>
+            {
+                set(value);
+                dirty = true;
+                foreach (var s in slots) s.AppliedFps = -1; // força reaplicar
+                ApplyFpsAll();
+            };
+            menu.DropDownItems.Add(item);
+        }
+        // Marca a opção atual sempre que o menu abre.
+        menu.DropDownOpening += (_, _) =>
+        {
+            foreach (ToolStripMenuItem it in menu.DropDownItems) it.Checked = (int)it.Tag == get();
+        };
+        return menu;
     }
 
     // ================= Janela / persistência =================
