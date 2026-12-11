@@ -1,29 +1,40 @@
 namespace PokeIdleMulti;
 
-/// <summary>Caixinha simples de "digite um texto".</summary>
+/// <summary>Caixinha simples de "digite um texto", no tema escuro.</summary>
 static class InputDialog
 {
+    sealed class Dialog : DarkDialog
+    {
+        public readonly TextBox Box;
+
+        public Dialog(string title, string label, string value)
+        {
+            Text = title;
+            ClientSize = new Size(460, 124);
+            var lbl = new Label { Text = label, Location = new Point(16, 14), Size = new Size(428, 20) };
+            Box = new TextBox
+            {
+                Text = value ?? "",
+                Location = new Point(16, 38),
+                Width = 428,
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+            };
+            var ok = DialogButton("OK", DialogResult.OK, primary: true);
+            ok.Location = new Point(244, 80);
+            var cancel = DialogButton("Cancelar", DialogResult.Cancel);
+            cancel.Location = new Point(348, 80);
+            Controls.AddRange(new Control[] { lbl, Box, ok, cancel });
+            AcceptButton = ok;
+            CancelButton = cancel;
+            Shown += (_, _) => Box.SelectAll();
+        }
+    }
+
     public static string Show(IWin32Window owner, string title, string label, string value)
     {
-        using var form = new Form
-        {
-            Text = title,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            MinimizeBox = false,
-            MaximizeBox = false,
-            ShowInTaskbar = false,
-            ClientSize = new Size(460, 110),
-            Font = new Font("Segoe UI", 9f),
-        };
-        var lbl = new Label { Text = label, Left = 12, Top = 12, Width = 436 };
-        var box = new TextBox { Text = value ?? "", Left = 12, Top = 36, Width = 436 };
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Left = 282, Top = 72, Width = 80 };
-        var cancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, Left = 368, Top = 72, Width = 80 };
-        form.Controls.AddRange(new Control[] { lbl, box, ok, cancel });
-        form.AcceptButton = ok;
-        form.CancelButton = cancel;
-        form.Shown += (_, _) => box.SelectAll();
-        return form.ShowDialog(owner) == DialogResult.OK ? box.Text.Trim() : null;
+        using var d = new Dialog(title, label, value);
+        return d.ShowDialog(owner) == DialogResult.OK ? d.Box.Text.Trim() : null;
     }
 }

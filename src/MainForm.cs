@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -21,33 +20,41 @@ public class MainForm : Form
     string BrowserArgs => (state.MaxEconomy ? BrowserArgsMaxEconomy : BrowserArgsNormal) +
         (Program.Diagnostic ? " --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222" : "");
 
-    static readonly Color BarColor = Color.FromArgb(32, 33, 36);
-    static readonly Color ButtonColor = Color.FromArgb(48, 49, 52);
-    static readonly Color HoverColor = Color.FromArgb(70, 71, 75);
-    static readonly Color ContentColor = Color.FromArgb(24, 24, 26);
+    static readonly int[] RetryDelaysSec = { 5, 15, 30, 60 };
 
     sealed class Slot
     {
         public int Index;
         public SlotState S;
         public Panel Host;
+        public GridHeader Header;
         public WebView2 View;
-        public Button Tab;
+        public TabButton Tab;
+        public ContextMenuStrip Menu;
         public int Alerts; // sons tocados enquanto você não estava olhando esta conta
         public int AppliedFps = -1;
         public string FpsScriptId;
         public CoreWebView2 Core; // null até inicializar
+        public SlotStatus Status = SlotStatus.Loading;
+        public int Retries;
+        public System.Windows.Forms.Timer RetryTimer;
+        public DateTime RetryAt;
     }
 
     readonly AppState state;
     readonly List<Slot> slots = new();
-    readonly Panel content;
+    readonly Panel content, centerHost;
     readonly TextBox address;
-    readonly Button gridButton, muteButton, keepActiveButton, zoomButton;
-    readonly ToolTip tips = new();
+    readonly Label infoLabel;
+    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton;
+    readonly ToolTip tips = DarkTips.Create();
     readonly System.Windows.Forms.Timer saveTimer;
+    readonly NotifyIcon tray;
     CoreWebView2Environment env;
-    bool dirty, initializing = true, applyingZoom;
+    bool dirty, initializing = true, applyingZoom, addressTemporary, inTray;
+    FormWindowState lastVisibleState = FormWindowState.Normal;
+    DateTime lastBalloon = DateTime.MinValue;
+    int balloonSlot = -1;
 
     Slot Active => slots[state.ActiveSlot];
 
@@ -56,22 +63,26 @@ public class MainForm : Form
         state = AppState.Load();
 
         Text = "PokeIdle Multi" + (Program.Diagnostic ? "  [DIAGNÓSTICO]" : "");
-        BackColor = ContentColor;
-        Font = new Font("Segoe UI", 9f);
-        MinimumSize = new Size(640, 400);
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        BackColor = Theme.Content;
+        Font = Theme.UiFont;
+        MinimumSize = new Size(720, 420);
         RestoreWindow();
 
         // ---- Barra superior ----
-        var bar = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = BarColor, Padding = new Padding(4, 4, 4, 0) };
-        var tabsFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = BarColor };
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = BarColor };
-        var addrHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 0), BackColor = BarColor };
+        var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Bar, Padding = new Padding(6, 4, 6, 2) };
+        var tabsFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = Padding.Empty };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = new Padding(0, 1, 0, 0) };
+
+        // Centro: barra de endereço (opcional) ou o título da conta ativa.
+        centerHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 5, 12, 0), BackColor = Theme.Bar };
         address = new TextBox
         {
             Dock = DockStyle.Top,
-            BackColor = ButtonColor,
-            ForeColor = Color.Gainsboro,
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Text,
             BorderStyle = BorderStyle.FixedSingle,
+            Visible = false,
         };
         address.KeyDown += (_, e) =>
         {
@@ -79,46 +90,91 @@ public class MainForm : Form
             {
                 e.SuppressKeyPress = true;
                 Navigate(Active, address.Text);
-                Active.View.Focus();
+                EndAddressEdit();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true;
+                EndAddressEdit();
             }
         };
-        addrHost.Controls.Add(address);
+        address.Leave += (_, _) => { if (addressTemporary) EndAddressEdit(focusPage: false); };
+        infoLabel = new Label
+        {
+            Dock = DockStyle.Fill,
+            ForeColor = Theme.TextDim,
+            Font = Theme.SmallFont,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AutoEllipsis = true,
+            Padding = new Padding(0, 0, 0, 4),
+        };
+        centerHost.Controls.Add(infoLabel);
+        centerHost.Controls.Add(address);
 
-        gridButton = MakeButton("", "Alternar entre abas e grade (Ctrl+G)", (_, _) => ToggleGrid(), 80);
-        var reload = MakeButton("⟳", "Recarregar esta conta (F5)", (_, _) => { Active.Core?.Reload(); FocusActive(); });
-        var reloadAll = MakeButton("⟳ Todas", "Recarregar todas as contas", (_, _) => { foreach (var s in slots) s.Core?.Reload(); FocusActive(); }, 70);
-        var home = MakeButton("⌂", "Ir para a página do jogo", (_, _) => { Navigate(Active, state.HomeUrl); FocusActive(); });
-        muteButton = MakeButton("", "Mudo nesta conta (Ctrl+M)", (_, _) => ToggleMute());
-        var zoomOut = MakeButton("−", "Diminuir zoom (Ctrl + -)", (_, _) => ChangeZoom(-0.1));
-        zoomButton = MakeButton("100%", "Zoom desta conta neste modo — clique para voltar a 100%", (_, _) => SetZoom(1.0), 52);
-        var zoomIn = MakeButton("+", "Aumentar zoom (Ctrl + =)", (_, _) => ChangeZoom(+0.1));
-        keepActiveButton = MakeButton("⚡", "", (_, _) => ToggleKeepActive());
-        var settings = MakeButton("⚙", "Configurações", null);
-        var settingsMenu = BuildSettingsMenu();
-        settings.Click += (_, _) => settingsMenu.Show(settings, new Point(0, settings.Height));
-        right.Controls.AddRange(new Control[] { zoomOut, zoomButton, zoomIn, muteButton, reload, reloadAll, home, gridButton, keepActiveButton, settings });
+        var zoomOut = Button(Glyph.ZoomOut, "Diminuir zoom (Ctrl + -)", () => ChangeZoom(-0.1));
+        zoomButton = new IconButton("", "100%") { Width = 46 };
+        zoomButton.Click += (_, _) => SetZoom(1.0);
+        tips.SetToolTip(zoomButton, "Zoom desta conta neste modo — clique para voltar a 100%");
+        var zoomIn = Button(Glyph.ZoomIn, "Aumentar zoom (Ctrl + =)", () => ChangeZoom(+0.1));
+        muteButton = Button(Glyph.Volume, "Mudo nesta conta (Ctrl+M)", ToggleMute);
+        muteButton.ToggledColor = Theme.StatusError;
+        var reload = Button(Glyph.Refresh, "Recarregar esta conta (F5)", () => { Active.Core?.Reload(); FocusActive(); });
+        var reloadAll = Button(Glyph.RefreshAll, "Recarregar todas as contas (Ctrl+Shift+R)", ReloadAll);
+        var home = Button(Glyph.Home, "Ir para a página do jogo", () => { Navigate(Active, state.HomeUrl); FocusActive(); });
+        gridButton = new IconButton(Glyph.Grid, "Grade") { Width = 84 };
+        gridButton.Click += (_, _) => ToggleGrid();
+        tips.SetToolTip(gridButton, "Alternar entre abas e grade (Ctrl+G)");
+        keepActiveButton = Button(Glyph.Bolt, "", ToggleKeepActive);
+        var settings = Button(Glyph.Settings, "Configurações (Ctrl+,)", OpenSettings);
+        var help = Button(Glyph.Help, "Atalhos (F1)", ShowShortcuts);
+
+        // Grupos com um respiro entre eles.
+        reload.Margin = new Padding(14, 0, 1, 0);
+        gridButton.Margin = new Padding(14, 0, 1, 0);
+        right.Controls.AddRange(new Control[]
+        {
+            zoomOut, zoomButton, zoomIn, muteButton,
+            reload, reloadAll, home,
+            gridButton, keepActiveButton, settings, help,
+        });
 
         // Ordem importa no WinForms: o último adicionado é encaixado primeiro.
-        bar.Controls.Add(addrHost);
+        bar.Controls.Add(centerHost);
         bar.Controls.Add(right);
         bar.Controls.Add(tabsFlow);
 
+        // Janela estreita: as abas encolhem (entre 90 e 150 px) para não ficarem embaixo dos botões.
+        bar.Resize += (_, _) =>
+        {
+            if (slots.Count == 0) return;
+            int free = bar.ClientSize.Width - right.Width - bar.Padding.Horizontal - 140;
+            int w = Math.Clamp(free / slots.Count - 2, 90, 150);
+            foreach (var s in slots) if (s.Tab.Width != w) s.Tab.Width = w;
+        };
+
         // ---- Área das contas ----
-        content = new Panel { Dock = DockStyle.Fill, BackColor = ContentColor };
+        content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Content };
         content.Resize += (_, _) => LayoutSlots();
 
         for (int i = 0; i < state.SlotCount; i++)
         {
             int idx = i;
             var slot = new Slot { Index = i, S = state.Slots[i] };
-            slot.Tab = MakeButton("", $"Ctrl+{i + 1}  •  botão direito: renomear, cor…", (_, _) => SetActive(idx), 110);
-            slot.Tab.ContextMenuStrip = BuildTabMenu(idx);
-            slot.Tab.TextAlign = ContentAlignment.MiddleLeft;
-            slot.Tab.Padding = new Padding(4, 0, 26, 0); // espaço à direita para o selo
-            slot.Tab.Paint += (_, e) => DrawBadge(slot, e.Graphics);
-            slot.Host = new Panel { BackColor = ContentColor, Bounds = content.ClientRectangle };
-            slot.View = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = ContentColor };
+            slot.Menu = BuildSlotMenu(slot);
+
+            slot.Tab = new TabButton { ContextMenuStrip = slot.Menu };
+            slot.Tab.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) SetActive(idx); };
+            slot.Tab.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RenameSlot(idx); };
+
+            slot.Header = new GridHeader { ContextMenuStrip = slot.Menu, Visible = false };
+            slot.Header.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) SetActive(idx); };
+            slot.Header.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenInTabs(idx); };
+            slot.Header.ExpandClicked += (_, _) => OpenInTabs(idx);
+
+            slot.Host = new Panel { BackColor = Theme.Content, Bounds = content.ClientRectangle };
+            slot.View = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Content };
             slot.Host.Controls.Add(slot.View);
+            slot.Host.Controls.Add(slot.Header);
             content.Controls.Add(slot.Host);
             tabsFlow.Controls.Add(slot.Tab);
             slots.Add(slot);
@@ -127,19 +183,47 @@ public class MainForm : Form
         Controls.Add(content);
         Controls.Add(bar);
 
+        // ---- Bandeja ----
+        var trayMenu = DarkMenuRenderer.NewMenu();
+        trayMenu.Items.Add("Abrir PokeIdle Multi", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("Sair", null, (_, _) => Close());
+        tray = new NotifyIcon { Icon = Icon, Text = "PokeIdle Multi", ContextMenuStrip = trayMenu, Visible = false };
+        tray.DoubleClick += (_, _) => RestoreFromTray();
+        tray.BalloonTipClicked += (_, _) =>
+        {
+            RestoreFromTray();
+            if (balloonSlot >= 0 && balloonSlot < slots.Count) SetActive(balloonSlot);
+        };
+
         saveTimer = new System.Windows.Forms.Timer { Interval = 15000 };
         saveTimer.Tick += (_, _) => { if (dirty) SaveNow(); };
         saveTimer.Start();
 
         Shown += async (_, _) => await InitAsync();
         FormClosing += (_, _) => { CaptureWindow(); SaveNow(); };
+        FormClosed += (_, _) => tray.Dispose();
         // Voltou para a janela: a conta que está na tela já foi "vista".
         Activated += (_, _) => ClearAlerts(Active);
-        // Minimizou: nenhuma conta está sendo vista, todas caem para o FPS reduzido (e voltam ao restaurar).
-        Resize += (_, _) => ApplyFpsAll();
+        Resize += (_, _) => OnWindowResized();
 
-        UpdateTabs();
+        UpdateAddressBar();
+        UpdateAllSlotVisuals();
         UpdateToolbar();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Native.UseDarkTitleBar(Handle);
+    }
+
+    IconButton Button(string glyph, string tip, Action click)
+    {
+        var b = new IconButton(glyph);
+        b.Click += (_, _) => click();
+        if (!string.IsNullOrEmpty(tip)) tips.SetToolTip(b, tip);
+        return b;
     }
 
     // ================= Inicialização =================
@@ -178,6 +262,7 @@ public class MainForm : Form
             }
             catch (Exception ex)
             {
+                SetStatus(slot, SlotStatus.Error);
                 MessageBox.Show(this, $"Falha ao iniciar {slot.S.Name}:\n{ex.Message}", "PokeIdle Multi",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 continue;
@@ -204,13 +289,14 @@ public class MainForm : Form
         core.IsMuted = slot.S.Muted;
 
         // Cada vez que a conta COMEÇA a tocar som (mesmo no mudo) e você não está olhando para ela,
-        // soma um alerta no selo da aba.
+        // soma um alerta no selo da aba (e pisca a barra de tarefas / avisa na bandeja, se ligado).
         core.IsDocumentPlayingAudioChanged += (_, _) =>
         {
             if (!core.IsDocumentPlayingAudio || IsWatching(slot)) return;
             slot.Alerts++;
-            slot.Tab.Invalidate();
+            UpdateSlotVisuals(slot);
             UpdateTitle();
+            NotifyAlert(slot);
         };
 
         slot.View.SourceChanged += (_, _) =>
@@ -224,13 +310,40 @@ public class MainForm : Form
             if (slot == Active && !address.Focused) address.Text = url;
         };
         core.DocumentTitleChanged += (_, _) =>
-            tips.SetToolTip(slot.Tab, $"{core.DocumentTitle}\nCtrl+{slot.Index + 1}  •  botão direito: renomear, cor…");
+        {
+            UpdateSlotVisuals(slot);
+            if (slot == Active) UpdateInfo();
+        };
+
+        // ---- Status da conta (bolinha na aba) ----
+        core.NavigationStarting += (_, _) => SetStatus(slot, SlotStatus.Loading);
+        core.NavigationCompleted += (_, e) =>
+        {
+            if (e.IsSuccess)
+            {
+                slot.Retries = 0;
+                SetStatus(slot, SlotStatus.Ok);
+                return;
+            }
+            if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return; // outra navegação começou
+            bool offline = e.WebErrorStatus is CoreWebView2WebErrorStatus.Disconnected
+                or CoreWebView2WebErrorStatus.CannotConnect
+                or CoreWebView2WebErrorStatus.HostNameNotResolved
+                or CoreWebView2WebErrorStatus.ConnectionAborted
+                or CoreWebView2WebErrorStatus.ConnectionReset
+                or CoreWebView2WebErrorStatus.Timeout;
+            SetStatus(slot, offline ? SlotStatus.Offline : SlotStatus.Error);
+            ScheduleRetry(slot);
+        };
 
         // Se a página da conta travar e morrer, recarrega sozinha (importante para idle).
         core.ProcessFailed += (_, e) =>
         {
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
-                BeginInvoke(() => core.Reload());
+            {
+                SetStatus(slot, SlotStatus.Crashed);
+                ScheduleRetry(slot, immediateSeconds: 2);
+            }
         };
 
         // Ctrl+roda do mouse / Ctrl+= / Ctrl+- dentro da página também ficam salvos.
@@ -250,6 +363,58 @@ public class MainForm : Form
         };
 
         ApplyZoom(slot);
+    }
+
+    // ================= Status e recarga automática =================
+
+    void SetStatus(Slot s, SlotStatus status)
+    {
+        if (s.Status == status) return;
+        s.Status = status;
+        if (status is SlotStatus.Ok or SlotStatus.Loading) s.RetryTimer?.Stop();
+        UpdateSlotVisuals(s);
+        if (s == Active) UpdateInfo();
+    }
+
+    /// <summary>Tenta recarregar a conta que falhou: 5s, 15s, 30s e depois a cada 60s.</summary>
+    void ScheduleRetry(Slot s, int? immediateSeconds = null)
+    {
+        int secs = immediateSeconds ?? RetryDelaysSec[Math.Min(s.Retries, RetryDelaysSec.Length - 1)];
+        s.Retries++;
+        s.RetryTimer ??= new System.Windows.Forms.Timer();
+        s.RetryTimer.Stop();
+        s.RetryTimer.Interval = secs * 1000;
+        s.RetryAt = DateTime.Now.AddSeconds(secs);
+        s.RetryTimer.Tick -= RetryTick;
+        s.RetryTimer.Tag = s;
+        s.RetryTimer.Tick += RetryTick;
+        s.RetryTimer.Start();
+        UpdateSlotVisuals(s);
+        if (s == Active) UpdateInfo();
+    }
+
+    void RetryTick(object sender, EventArgs e)
+    {
+        var timer = (System.Windows.Forms.Timer)sender;
+        timer.Stop();
+        if (timer.Tag is not Slot s || s.Core == null) return;
+        if (s.Status is SlotStatus.Ok or SlotStatus.Loading) return;
+        var url = string.IsNullOrEmpty(s.S.Url) ? state.HomeUrl : s.S.Url;
+        if (s.Status == SlotStatus.Crashed) s.Core.Reload();
+        else Navigate(s, url);
+    }
+
+    string StatusText(Slot s)
+    {
+        int wait = Math.Max(0, (int)Math.Ceiling((s.RetryAt - DateTime.Now).TotalSeconds));
+        return s.Status switch
+        {
+            SlotStatus.Ok => "Online",
+            SlotStatus.Loading => "Carregando…",
+            SlotStatus.Offline => $"Sem conexão — tentando de novo em {wait}s",
+            SlotStatus.Crashed => "A página caiu — recarregando",
+            _ => $"Erro ao carregar — tentando de novo em {wait}s",
+        };
     }
 
     // ================= Limite de FPS =================
@@ -341,7 +506,7 @@ public class MainForm : Form
 
     /// <summary>A conta que você está olhando usa o FPS "ativo"; as outras, o FPS reduzido. 0 = sem limite.</summary>
     int TargetFps(Slot s) =>
-        s == Active && WindowState != FormWindowState.Minimized ? state.ActiveFps : state.OtherFps;
+        s == Active && WindowState != FormWindowState.Minimized && !inTray ? state.ActiveFps : state.OtherFps;
 
     async Task ApplyFpsAsync(Slot s)
     {
@@ -390,8 +555,9 @@ public class MainForm : Form
                 int x0 = r.Width * c / cols, x1 = r.Width * (c + 1) / cols;
                 int y0 = r.Height * row / rows, y1 = r.Height * (row + 1) / rows;
                 s.Host.Bounds = new Rectangle(x0, y0, x1 - x0, y1 - y0);
-                s.Host.Padding = new Padding(2);
-                s.Host.BackColor = s == Active ? ParseColor(s.S.Color) : ContentColor;
+                s.Host.Padding = new Padding(1);
+                s.Host.BackColor = s == Active ? Theme.ParseColor(s.S.Color) : Theme.Border;
+                s.Header.Visible = true;
                 s.Host.Visible = true;
                 s.View.Visible = true;
                 SetPageVisible(s, true);
@@ -403,7 +569,8 @@ public class MainForm : Form
             {
                 s.Host.Bounds = r;
                 s.Host.Padding = Padding.Empty;
-                s.Host.BackColor = ContentColor;
+                s.Host.BackColor = Theme.Content;
+                s.Header.Visible = false;
                 // "Todas desenhando" (⚡): as outras ficam empilhadas atrás, ainda desenhando.
                 // Padrão: as outras ficam ocultas — não desenham nada (economiza CPU/GPU),
                 // mas o jogo continua rodando (timers livres + loop emulado a 2x/seg).
@@ -457,13 +624,16 @@ public class MainForm : Form
         state.ActiveSlot = index;
         ClearAlerts(slots[index]);
         dirty = true;
-        UpdateTabs();
+        UpdateAllSlotVisuals();
         LayoutSlots();
         UpdateToolbar();
         if (focus) FocusActive();
     }
 
-    void FocusActive() => Active.View.Focus();
+    void FocusActive()
+    {
+        if (!address.Focused) Active.View.Focus();
+    }
 
     void ToggleGrid()
     {
@@ -472,6 +642,13 @@ public class MainForm : Form
         LayoutSlots();
         UpdateToolbar();
         FocusActive();
+    }
+
+    /// <summary>Na grade: abre a conta sozinha, em modo abas.</summary>
+    void OpenInTabs(int index)
+    {
+        state.GridMode = false;
+        SetActive(index);
     }
 
     void ToggleKeepActive()
@@ -483,13 +660,21 @@ public class MainForm : Form
         FocusActive();
     }
 
-    void ToggleMute()
+    void ToggleMute() => ToggleMute(Active);
+
+    void ToggleMute(Slot s)
     {
-        Active.S.Muted = !Active.S.Muted;
-        if (Active.Core != null) Active.Core.IsMuted = Active.S.Muted;
+        s.S.Muted = !s.S.Muted;
+        if (s.Core != null) s.Core.IsMuted = s.S.Muted;
         dirty = true;
-        UpdateTabs();
+        UpdateSlotVisuals(s);
         UpdateToolbar();
+    }
+
+    void ReloadAll()
+    {
+        foreach (var s in slots) s.Core?.Reload();
+        FocusActive();
     }
 
     double CurrentZoom(Slot s) => state.GridMode ? s.S.ZoomGrid : s.S.ZoomTabs;
@@ -546,32 +731,86 @@ public class MainForm : Form
         if (string.IsNullOrWhiteSpace(name)) return;
         slots[i].S.Name = name;
         dirty = true;
-        UpdateTabs();
+        UpdateSlotVisuals(slots[i]);
+        if (slots[i] == Active) UpdateInfo();
     }
 
     void RecolorSlot(int i)
     {
-        using var dlg = new ColorDialog { Color = ParseColor(slots[i].S.Color), FullOpen = true };
+        using var dlg = new ColorDialog { Color = Theme.ParseColor(slots[i].S.Color), FullOpen = true };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         var c = dlg.Color;
         slots[i].S.Color = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         dirty = true;
-        UpdateTabs();
+        UpdateSlotVisuals(slots[i]);
         LayoutSlots();
+    }
+
+    // ================= Barra de endereço =================
+
+    // Guardado em campo: Control.Visible devolve false enquanto a janela ainda não apareceu.
+    bool addressShown;
+
+    void UpdateAddressBar()
+    {
+        addressShown = state.ShowAddressBar || addressTemporary;
+        address.Visible = addressShown;
+        infoLabel.Visible = !addressShown;
+        if (addressShown && !address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
+        UpdateInfo();
+    }
+
+    void BeginAddressEdit()
+    {
+        if (!state.ShowAddressBar) addressTemporary = true;
+        UpdateAddressBar();
+        address.Focus();
+        address.SelectAll();
+    }
+
+    void EndAddressEdit(bool focusPage = true)
+    {
+        addressTemporary = false;
+        UpdateAddressBar();
+        if (focusPage) Active.View.Focus();
+    }
+
+    void UpdateInfo()
+    {
+        if (addressShown) return;
+        var title = Active.Core?.DocumentTitle;
+        infoLabel.Text = string.IsNullOrWhiteSpace(title)
+            ? $"{Active.S.Name} — {StatusText(Active)}"
+            : $"{Active.S.Name} — {title}   ·   {StatusText(Active)}";
     }
 
     // ================= Alertas de som =================
 
     /// <summary>Você está de fato vendo esta conta agora? (aba ativa + janela em foco e não minimizada)</summary>
     bool IsWatching(Slot s) =>
-        s == Active && ActiveForm == this && WindowState != FormWindowState.Minimized;
+        s == Active && ActiveForm == this && WindowState != FormWindowState.Minimized && !inTray;
 
     void ClearAlerts(Slot s)
     {
         if (s.Alerts == 0) return;
         s.Alerts = 0;
-        s.Tab.Invalidate();
+        UpdateSlotVisuals(s);
         UpdateTitle();
+    }
+
+    void NotifyAlert(Slot s)
+    {
+        if (state.FlashOnAlert && ActiveForm != this && !inTray)
+            Native.FlashTaskbar(Handle);
+
+        // Balão na bandeja: no máximo um a cada 8 segundos, para não virar spam.
+        if (inTray && state.TrayNotify && (DateTime.Now - lastBalloon).TotalSeconds >= 8)
+        {
+            lastBalloon = DateTime.Now;
+            balloonSlot = s.Index;
+            string vezes = s.Alerts == 1 ? "1 vez" : $"{s.Alerts} vezes";
+            tray.ShowBalloonTip(4000, s.S.Name, $"Tocou um som ({vezes}). Clique para abrir.", ToolTipIcon.Info);
+        }
     }
 
     void UpdateTitle()
@@ -579,33 +818,82 @@ public class MainForm : Form
         int total = slots.Sum(s => s.Alerts);
         Text = (total > 0 ? $"({total}) PokeIdle Multi" : "PokeIdle Multi") +
                (Program.Diagnostic ? "  [DIAGNÓSTICO]" : "");
+        var trayText = total > 0 ? $"PokeIdle Multi — {total} alerta(s)" : "PokeIdle Multi";
+        tray.Text = trayText.Length > 63 ? trayText[..63] : trayText;
     }
 
-    static readonly Color BadgeColor = Color.FromArgb(229, 57, 53);
-    static readonly Font BadgeFont = new("Segoe UI", 7.5f, FontStyle.Bold);
+    // ================= Bandeja / janela =================
 
-    void DrawBadge(Slot s, Graphics g)
+    void OnWindowResized()
     {
-        if (s.Alerts <= 0) return;
-        string text = s.Alerts > 99 ? "99+" : s.Alerts.ToString();
-        var size = TextRenderer.MeasureText(g, text, BadgeFont, Size.Empty, TextFormatFlags.NoPadding);
-        int h = 16, w = Math.Max(h, size.Width + 8);
-        var rect = new Rectangle(s.Tab.Width - w - 5, (s.Tab.Height - h) / 2, w, h);
-
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+        if (WindowState == FormWindowState.Minimized)
         {
-            int d = h; // cantos totalmente arredondados (pílula / círculo)
-            path.AddArc(rect.X, rect.Y, d, d, 90, 180);
-            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 180);
-            path.CloseFigure();
-            using var brush = new SolidBrush(BadgeColor);
-            using var pen = new Pen(Color.White, 1.2f);
-            g.FillPath(brush, path);
-            g.DrawPath(pen, path);
+            if (state.MinimizeToTray && !inTray)
+            {
+                inTray = true;
+                tray.Visible = true;
+                Hide();
+            }
         }
-        TextRenderer.DrawText(g, text, BadgeFont, rect, Color.White,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        else
+        {
+            lastVisibleState = WindowState;
+        }
+        // Minimizou/restaurou: o FPS da conta ativa muda (ninguém está vendo quando minimizado).
+        ApplyFpsAll();
+    }
+
+    void RestoreFromTray()
+    {
+        if (inTray)
+        {
+            inTray = false;
+            Show();
+            tray.Visible = false;
+        }
+        if (WindowState == FormWindowState.Minimized) WindowState = lastVisibleState;
+        Activate();
+        LayoutSlots(); // garante que só as contas certas fiquem visíveis depois de reaparecer
+    }
+
+    // ================= Configurações / ajuda =================
+
+    void OpenSettings()
+    {
+        using var f = new SettingsForm(state, ShowShortcuts);
+        if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) { FocusActive(); return; }
+        var r = f.Result;
+
+        bool needsRestart = r.SlotCount != state.SlotCount || r.MaxEconomy != state.MaxEconomy;
+        bool fpsChanged = r.ActiveFps != state.ActiveFps || r.OtherFps != state.OtherFps;
+
+        if (!string.IsNullOrWhiteSpace(r.HomeUrl)) state.HomeUrl = NormalizeUrl(r.HomeUrl);
+        state.SlotCount = r.SlotCount;
+        state.MaxEconomy = r.MaxEconomy;
+        state.ActiveFps = r.ActiveFps;
+        state.OtherFps = r.OtherFps;
+        state.KeepAllActive = r.KeepAllActive;
+        state.ShowAddressBar = r.ShowAddressBar;
+        state.FlashOnAlert = r.FlashOnAlert;
+        state.MinimizeToTray = r.MinimizeToTray;
+        state.TrayNotify = r.TrayNotify;
+        SaveNow();
+
+        if (fpsChanged) foreach (var s in slots) s.AppliedFps = -1;
+        UpdateAddressBar();
+        LayoutSlots();
+        UpdateToolbar();
+
+        if (needsRestart)
+            MessageBox.Show(this, "Algumas mudanças (quantidade de contas / economia máxima) só valem depois de fechar e abrir o app.",
+                "PokeIdle Multi", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        FocusActive();
+    }
+
+    void ShowShortcuts()
+    {
+        using var f = new ShortcutsForm();
+        f.ShowDialog(this);
     }
 
     // ================= Atalhos =================
@@ -616,7 +904,10 @@ public class MainForm : Form
         {
             case Keys.Control | Keys.G: ToggleGrid(); return true;
             case Keys.Control | Keys.M: ToggleMute(); return true;
-            case Keys.Control | Keys.L: address.Focus(); address.SelectAll(); return true;
+            case Keys.Control | Keys.L: BeginAddressEdit(); return true;
+            case Keys.Control | Keys.Shift | Keys.R: ReloadAll(); return true;
+            case Keys.Control | Keys.Oemcomma: OpenSettings(); return true;
+            case Keys.F1: ShowShortcuts(); return true;
             case Keys.Control | Keys.Tab: SetActive((state.ActiveSlot + 1) % slots.Count); return true;
             case Keys.Control | Keys.Shift | Keys.Tab: SetActive((state.ActiveSlot + slots.Count - 1) % slots.Count); return true;
         }
@@ -631,141 +922,69 @@ public class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    // ================= Visual da barra =================
+    // ================= Visual =================
 
-    void UpdateTabs()
+    void UpdateAllSlotVisuals()
     {
-        foreach (var s in slots)
-        {
-            var color = ParseColor(s.S.Color);
-            s.Tab.Text = (s.S.Muted ? "🔇 " : "") + s.S.Name;
-            bool active = s == Active;
-            s.Tab.BackColor = active ? color : ButtonColor;
-            s.Tab.ForeColor = active ? (Luminance(color) > 0.6 ? Color.Black : Color.White) : Lighten(color);
-            s.Tab.Font = new Font(Font, active ? FontStyle.Bold : FontStyle.Regular);
-            s.Tab.FlatAppearance.MouseOverBackColor = active ? color : HoverColor;
-        }
+        foreach (var s in slots) UpdateSlotVisuals(s);
+    }
+
+    void UpdateSlotVisuals(Slot s)
+    {
+        var color = Theme.ParseColor(s.S.Color);
+        bool active = s == Active;
+
+        s.Tab.Text = s.S.Name;
+        s.Tab.Accent = color;
+        s.Tab.Active = active;
+        s.Tab.Status = s.Status;
+        s.Tab.Alerts = s.Alerts;
+        s.Tab.Muted = s.S.Muted;
+
+        s.Header.Text = s.S.Name;
+        s.Header.Accent = color;
+        s.Header.Active = active;
+        s.Header.Status = s.Status;
+        s.Header.Alerts = s.Alerts;
+        s.Header.Muted = s.S.Muted;
+        s.Header.Invalidate();
+
+        var title = s.Core?.DocumentTitle;
+        var tip = $"{s.S.Name} — {StatusText(s)}" +
+                  (string.IsNullOrWhiteSpace(title) ? "" : $"\n{title}") +
+                  $"\nCtrl+{s.Index + 1}  •  duplo clique: renomear  •  botão direito: opções";
+        tips.SetToolTip(s.Tab, tip);
+        tips.SetToolTip(s.Header, tip + "\nDuplo clique: abrir esta conta em tela cheia");
     }
 
     void UpdateToolbar()
     {
-        gridButton.Text = state.GridMode ? "▣ Abas" : "▦ Grade";
+        gridButton.GlyphText = state.GridMode ? Glyph.Single : Glyph.Grid;
+        gridButton.Text = state.GridMode ? "Abas" : "Grade";
         zoomButton.Text = $"{CurrentZoom(Active) * 100:0}%";
-        muteButton.Text = Active.S.Muted ? "🔇" : "🔊";
-        keepActiveButton.BackColor = state.KeepAllActive ? Color.FromArgb(180, 140, 20) : ButtonColor;
-        keepActiveButton.ForeColor = state.KeepAllActive ? Color.Black : Color.Gray;
+        muteButton.GlyphText = Active.S.Muted ? Glyph.Mute : Glyph.Volume;
+        muteButton.Toggled = Active.S.Muted;
+        keepActiveButton.Toggled = state.KeepAllActive;
         tips.SetToolTip(keepActiveButton, state.KeepAllActive
             ? "⚡ LIGADO: as contas fora da tela continuam DESENHANDO (gasta bem mais CPU/GPU).\nClique para desligar: elas param de desenhar, mas o jogo continua rodando."
             : "⚡ desligado (recomendado): contas fora da tela não desenham, mas o jogo continua rodando.\nClique para fazê-las continuar desenhando (gasta bem mais CPU/GPU).");
-        if (!address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
+        if (addressShown && !address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
+        UpdateInfo();
     }
 
-    Button MakeButton(string text, string tip, EventHandler click, int width = 34)
+    ContextMenuStrip BuildSlotMenu(Slot s)
     {
-        var b = new Button
-        {
-            Text = text,
-            Width = width,
-            Height = 28,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = ButtonColor,
-            ForeColor = Color.Gainsboro,
-            Margin = new Padding(2, 1, 2, 0),
-            TabStop = false,
-            Cursor = Cursors.Hand,
-            UseMnemonic = false,
-        };
-        b.FlatAppearance.BorderSize = 0;
-        b.FlatAppearance.MouseOverBackColor = HoverColor;
-        if (click != null) b.Click += click;
-        if (!string.IsNullOrEmpty(tip)) tips.SetToolTip(b, tip);
-        return b;
-    }
-
-    ContextMenuStrip BuildTabMenu(int i)
-    {
-        var m = new ContextMenuStrip();
-        m.Items.Add("Renomear…", null, (_, _) => RenameSlot(i));
-        m.Items.Add("Mudar cor…", null, (_, _) => RecolorSlot(i));
+        var m = DarkMenuRenderer.NewMenu();
+        var mute = new ToolStripMenuItem("Mudo");
+        m.Items.Add("Renomear…", null, (_, _) => RenameSlot(s.Index));
+        m.Items.Add("Mudar cor…", null, (_, _) => RecolorSlot(s.Index));
+        m.Items.Add(mute);
         m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Ir para a página do jogo", null, (_, _) => Navigate(slots[i], state.HomeUrl));
-        m.Items.Add("Recarregar", null, (_, _) => slots[i].Core?.Reload());
+        m.Items.Add("Recarregar", null, (_, _) => s.Core?.Reload());
+        m.Items.Add("Ir para a página do jogo", null, (_, _) => Navigate(s, state.HomeUrl));
+        mute.Click += (_, _) => ToggleMute(s);
+        m.Opening += (_, _) => mute.Checked = s.S.Muted;
         return m;
-    }
-
-    ContextMenuStrip BuildSettingsMenu()
-    {
-        var m = new ContextMenuStrip();
-        m.Items.Add("Alterar URL do jogo…", null, (_, _) => AskHomeUrl());
-
-        var count = new ToolStripMenuItem("Quantidade de contas");
-        for (int n = 1; n <= AppState.MaxSlots; n++)
-        {
-            int value = n;
-            var item = new ToolStripMenuItem(n.ToString()) { Checked = n == state.SlotCount };
-            item.Click += (_, _) =>
-            {
-                if (value == state.SlotCount) return;
-                state.SlotCount = value;
-                SaveNow();
-                foreach (ToolStripMenuItem it in count.DropDownItems) it.Checked = it == item;
-                MessageBox.Show(this, "Feche e abra o app para aplicar.\n(Os logins das contas removidas continuam guardados.)",
-                    "PokeIdle Multi", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            };
-            count.DropDownItems.Add(item);
-        }
-        m.Items.Add(count);
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add(BuildFpsMenu("FPS da conta ativa", new[] { 0, 60, 30, 20 },
-            () => state.ActiveFps, v => state.ActiveFps = v));
-        m.Items.Add(BuildFpsMenu("FPS das outras contas", new[] { 30, 15, 10, 5, 2 },
-            () => state.OtherFps, v => state.OtherFps = v));
-        var maxEco = new ToolStripMenuItem("Economia máxima (contas escondidas mais lentas)")
-        {
-            Checked = state.MaxEconomy,
-            ToolTipText = "Deixa o motor frear as contas escondidas como o Edge faz com abas em 2º plano\n" +
-                          "(timers ~1x por segundo). Gasta bem menos CPU, mas se o jogo depender do\n" +
-                          "navegador para progredir, as contas escondidas podem progredir mais devagar.",
-        };
-        maxEco.Click += (_, _) =>
-        {
-            state.MaxEconomy = !state.MaxEconomy;
-            maxEco.Checked = state.MaxEconomy;
-            SaveNow();
-            MessageBox.Show(this, "Feche e abra o app para aplicar.", "PokeIdle Multi",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-        };
-        m.Items.Add(maxEco);
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Abrir pasta de dados", null, (_, _) =>
-        {
-            Directory.CreateDirectory(AppState.DataDir);
-            Process.Start("explorer.exe", AppState.DataDir);
-        });
-        return m;
-    }
-
-    ToolStripMenuItem BuildFpsMenu(string title, int[] options, Func<int> get, Action<int> set)
-    {
-        var menu = new ToolStripMenuItem(title);
-        foreach (var value in options)
-        {
-            var item = new ToolStripMenuItem(value == 0 ? "Sem limite" : $"{value} FPS") { Tag = value };
-            item.Click += (_, _) =>
-            {
-                set(value);
-                dirty = true;
-                foreach (var s in slots) s.AppliedFps = -1; // força reaplicar
-                ApplyFpsAll();
-            };
-            menu.DropDownItems.Add(item);
-        }
-        // Marca a opção atual sempre que o menu abre.
-        menu.DropDownOpening += (_, _) =>
-        {
-            foreach (ToolStripMenuItem it in menu.DropDownItems) it.Checked = (int)it.Tag == get();
-        };
-        return menu;
     }
 
     // ================= Janela / persistência =================
@@ -785,36 +1004,29 @@ public class MainForm : Form
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(1280, 800);
         }
-        if (state.Maximized) WindowState = FormWindowState.Maximized;
+        if (state.Maximized)
+        {
+            WindowState = FormWindowState.Maximized;
+            lastVisibleState = FormWindowState.Maximized;
+        }
     }
 
     void CaptureWindow()
     {
         var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         state.WinX = b.X; state.WinY = b.Y; state.WinW = b.Width; state.WinH = b.Height;
-        state.Maximized = WindowState == FormWindowState.Maximized;
+        state.Maximized = WindowState == FormWindowState.Maximized ||
+                          (WindowState == FormWindowState.Minimized && lastVisibleState == FormWindowState.Maximized);
     }
 
     void SaveNow()
     {
         try
         {
-            if (WindowState != FormWindowState.Minimized) CaptureWindow();
+            if (WindowState != FormWindowState.Minimized && !inTray) CaptureWindow();
             state.Save();
             dirty = false;
         }
         catch { /* tenta de novo no próximo ciclo */ }
     }
-
-    // ================= Cores =================
-
-    static Color ParseColor(string hex)
-    {
-        try { return ColorTranslator.FromHtml(hex); } catch { return Color.SteelBlue; }
-    }
-
-    static double Luminance(Color c) => (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
-
-    static Color Lighten(Color c) =>
-        Color.FromArgb(c.R + (255 - c.R) / 3, c.G + (255 - c.G) / 3, c.B + (255 - c.B) / 3);
 }

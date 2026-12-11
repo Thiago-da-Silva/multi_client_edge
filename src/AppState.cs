@@ -32,6 +32,15 @@ public class AppState
     public bool KeepAllActive { get; set; } = false;
     /// <summary>Deixa o motor frear timers das contas escondidas (como abas em 2º plano no Edge). Requer reiniciar.</summary>
     public bool MaxEconomy { get; set; }
+
+    /// <summary>Barra de endereço sempre visível (padrão: escondida; Ctrl+L mostra temporariamente).</summary>
+    public bool ShowAddressBar { get; set; }
+    /// <summary>Piscar o ícone na barra de tarefas quando uma conta tocar som fora da sua vista.</summary>
+    public bool FlashOnAlert { get; set; } = true;
+    /// <summary>Ao minimizar, esconder na bandeja (perto do relógio) em vez da barra de tarefas.</summary>
+    public bool MinimizeToTray { get; set; }
+    /// <summary>Balão na bandeja dizendo qual conta tocou som (quando o app está na bandeja).</summary>
+    public bool TrayNotify { get; set; } = true;
     /// <summary>FPS máximo da conta que você está olhando (0 = sem limite).</summary>
     public int ActiveFps { get; set; } = 30;
     /// <summary>FPS máximo das outras contas: na grade, atrás da aba ativa ou com o app minimizado (0 = sem limite).</summary>

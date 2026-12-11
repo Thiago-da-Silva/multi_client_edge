@@ -9,9 +9,12 @@
     <AssemblyName>PokeIdleMulti</AssemblyName>
     <RootNamespace>PokeIdleMulti</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>pt-BR</SatelliteResourceLanguages>
     <!-- Aviso inofensivo vindo da DLL WPF do pacote WebView2 (não usamos WPF) -->
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <!-- WFO1000: serialização para o designer visual — não usamos o designer (a UI é montada em código) -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

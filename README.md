@@ -14,11 +14,14 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 - **Economia máxima (⚙).** Deixa o motor frear os timers das contas escondidas, como o Edge faz com abas em 2º plano.
 - **⚡ Todas desenhando.** Opcional: as contas fora da tela continuam desenhando. Gasta bem mais CPU.
 - **🔴 Selo de notificação.** Quando uma conta toca um som e você não está olhando para ela, aparece um selo vermelho com a quantidade de sons na aba. O total também aparece no título da janela, e funciona mesmo com a conta no mudo.
-- **Nome e cor por conta.** Basta clicar com o botão direito na aba.
+- **Status de cada conta.** Uma bolinha na aba mostra se a conta está online, carregando, sem conexão ou com erro. Se a página falhar ou cair, ela recarrega sozinha após 5s, 15s, 30s e depois a cada 60s.
+- **Notificações.** Quando uma conta toca som e você está em outra janela, o ícone pisca na barra de tarefas. Também é possível minimizar para a bandeja, perto do relógio, e receber um balão dizendo qual conta tocou som.
+- **Grade com cabeçalhos.** Cada conta mostra nome, status e alertas. Duplo clique ou o botão ⤢ abre a conta em tela cheia.
+- **Nome e cor por conta.** Duplo clique na aba para renomear, ou botão direito para mais opções.
 - **Zoom por conta, separado para abas e grade.** Por exemplo, 100% nas abas e 60% na grade.
-- **Mudo por conta**, recarregar uma conta ou todas, e barra de endereço.
-- **Recarrega sozinha** se a página de uma conta travar e fechar.
-- **Leve.** As contas compartilham um único processo principal do motor.
+- **Mudo por conta** e recarregar uma conta ou todas. A barra de endereço fica escondida, e `Ctrl+L` mostra.
+- **Interface escura**, com ícone próprio, configurações numa janela só (⚙) e ajuda de atalhos (F1).
+- **Leve.** As contas compartilham um único processo principal do motor, e a interface só redesenha quando algo muda.
 
 ## Atalhos
 
@@ -28,8 +31,11 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Próxima / anterior |
 | `Ctrl+G` | Alternar abas / grade |
 | `Ctrl+M` | Mudo na conta atual |
-| `Ctrl+L` | Barra de endereço |
+| `Ctrl+L` | Barra de endereço (`Esc` esconde) |
 | `F5` | Recarregar a conta atual |
+| `Ctrl+Shift+R` | Recarregar todas as contas |
+| `Ctrl+,` | Configurações |
+| `F1` | Lista de atalhos |
 
 ## Requisitos
 
