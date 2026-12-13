@@ -5,6 +5,8 @@ namespace PokeIdleMulti;
 /// <summary>Estado de uma conta (aba).</summary>
 public class SlotState
 {
+    /// <summary>Perfil do navegador desta conta (pasta WV2Profile_&lt;Profile&gt;): é onde ficam login e cookies.</summary>
+    public string Profile { get; set; } = "";
     public string Name { get; set; } = "";
     public string Color { get; set; } = "#3B82F6";
     public string Url { get; set; } = "";
@@ -16,8 +18,9 @@ public class SlotState
 /// <summary>Tudo que o app lembra entre execuções. Salvo em data\state.json ao lado do .exe.</summary>
 public class AppState
 {
-    public const int MaxSlots = 4;
-    static readonly string[] DefaultColors = { "#3B82F6", "#EF4444", "#22C55E", "#EAB308" };
+    public const int MaxSlots = 8;
+    static readonly string[] DefaultColors =
+        { "#3B82F6", "#EF4444", "#22C55E", "#EAB308", "#A855F7", "#EC4899", "#14B8A6", "#F97316" };
 
     public static string DataDir => Path.Combine(AppContext.BaseDirectory, "data");
     public static string WebDataDir => Path.Combine(DataDir, "WebView2");
@@ -26,15 +29,17 @@ public class AppState
     static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
     public string HomeUrl { get; set; } = "";
-    public int SlotCount { get; set; } = MaxSlots;
+    /// <summary>Só para ler arquivos antigos (quantidade fixa de contas); não é mais gravado.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int SlotCount { get; set; }
     public int ActiveSlot { get; set; }
     public bool GridMode { get; set; }
     public bool KeepAllActive { get; set; } = false;
     /// <summary>Deixa o motor frear timers das contas escondidas (como abas em 2º plano no Edge). Requer reiniciar.</summary>
     public bool MaxEconomy { get; set; }
 
-    /// <summary>Barra de endereço sempre visível (padrão: escondida; Ctrl+L mostra temporariamente).</summary>
-    public bool ShowAddressBar { get; set; }
+    /// <summary>Esconder a barra de endereço (padrão: visível; escondida, Ctrl+L mostra temporariamente).</summary>
+    public bool HideAddressBar { get; set; }
     /// <summary>Piscar o ícone na barra de tarefas quando uma conta tocar som fora da sua vista.</summary>
     public bool FlashOnAlert { get; set; } = true;
     /// <summary>Ao minimizar, esconder na bandeja (perto do relógio) em vez da barra de tarefas.</summary>
@@ -52,7 +57,10 @@ public class AppState
     public int WinH { get; set; }
     public bool Maximized { get; set; }
 
+    /// <summary>Contas abertas, na ordem das abas.</summary>
     public List<SlotState> Slots { get; set; } = new();
+    /// <summary>Contas fechadas: o login continua guardado e dá para reabrir pelo botão +.</summary>
+    public List<SlotState> ClosedSlots { get; set; } = new();
 
     public static AppState Load()
     {
@@ -74,18 +82,54 @@ public class AppState
 
     void Normalize()
     {
-        SlotCount = Math.Clamp(SlotCount, 1, MaxSlots);
         Slots ??= new();
-        for (int i = Slots.Count; i < MaxSlots; i++)
-            Slots.Add(new SlotState { Name = $"Conta {i + 1}", Color = DefaultColors[i] });
-        foreach (var slot in Slots)
+        ClosedSlots ??= new();
+
+        // Arquivo da versão antiga: as contas eram sempre 4 posições fixas (perfil "contaN" pela posição)
+        // e SlotCount dizia quantas estavam abertas. As que sobravam viram contas fechadas.
+        if (Slots.Any(s => string.IsNullOrEmpty(s.Profile)))
+        {
+            for (int i = 0; i < Slots.Count; i++)
+                if (string.IsNullOrEmpty(Slots[i].Profile)) Slots[i].Profile = $"conta{i + 1}";
+            int open = SlotCount > 0 ? Math.Clamp(SlotCount, 1, Slots.Count) : Slots.Count;
+            ClosedSlots.AddRange(Slots.Skip(open));
+            Slots.RemoveRange(open, Slots.Count - open);
+        }
+        SlotCount = 0;
+        ClosedSlots.RemoveAll(c => string.IsNullOrEmpty(c.Profile) || Slots.Any(s => s.Profile == c.Profile));
+
+        if (Slots.Count > MaxSlots)
+        {
+            ClosedSlots.AddRange(Slots.Skip(MaxSlots));
+            Slots.RemoveRange(MaxSlots, Slots.Count - MaxSlots);
+        }
+        if (Slots.Count == 0) Slots.Add(NewSlot());
+
+        foreach (var slot in Slots.Concat(ClosedSlots))
         {
             slot.ZoomTabs = Math.Clamp(slot.ZoomTabs, 0.25, 3);
             slot.ZoomGrid = Math.Clamp(slot.ZoomGrid, 0.25, 3);
         }
-        ActiveSlot = Math.Clamp(ActiveSlot, 0, SlotCount - 1);
+        ActiveSlot = Math.Clamp(ActiveSlot, 0, Slots.Count - 1);
         ActiveFps = Math.Clamp(ActiveFps, 0, 240);
         OtherFps = Math.Clamp(OtherFps, 0, 240);
+    }
+
+    /// <summary>Conta nova, com um perfil ainda não usado por nenhuma conta (aberta ou fechada): login limpo.</summary>
+    public SlotState NewSlot()
+    {
+        var used = Slots.Concat(ClosedSlots).Select(s => s.Profile).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Também pula perfis que existem no disco sem estar na lista (sobras antigas): conta nova = login limpo.
+        int n = 1;
+        while (used.Contains($"conta{n}") ||
+               Directory.Exists(Path.Combine(WebDataDir, "EBWebView", $"WV2Profile_conta{n}")))
+            n++;
+        return new SlotState
+        {
+            Profile = $"conta{n}",
+            Name = $"Conta {n}",
+            Color = DefaultColors[(n - 1) % DefaultColors.Length],
+        };
     }
 
     public void Save()

@@ -39,14 +39,17 @@ public class MainForm : Form
         public int Retries;
         public System.Windows.Forms.Timer RetryTimer;
         public DateTime RetryAt;
+        public bool Closed; // a aba foi fechada (tarefas em andamento param)
     }
 
     readonly AppState state;
     readonly List<Slot> slots = new();
-    readonly Panel content, centerHost;
+    readonly Panel bar, content, centerHost;
+    readonly FlowLayoutPanel tabsFlow, rightFlow;
     readonly TextBox address;
     readonly Label infoLabel;
-    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton;
+    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton;
+    List<string> extensions = new();
     readonly ToolTip tips = DarkTips.Create();
     readonly System.Windows.Forms.Timer saveTimer;
     readonly NotifyIcon tray;
@@ -54,7 +57,7 @@ public class MainForm : Form
     bool dirty, initializing = true, applyingZoom, addressTemporary, inTray;
     FormWindowState lastVisibleState = FormWindowState.Normal;
     DateTime lastBalloon = DateTime.MinValue;
-    int balloonSlot = -1;
+    Slot balloonSlot;
 
     Slot Active => slots[state.ActiveSlot];
 
@@ -70,9 +73,13 @@ public class MainForm : Form
         RestoreWindow();
 
         // ---- Barra superior ----
-        var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Bar, Padding = new Padding(6, 4, 6, 2) };
-        var tabsFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = Padding.Empty };
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = new Padding(0, 1, 0, 0) };
+        bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Bar, Padding = new Padding(6, 4, 6, 2) };
+        tabsFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = Padding.Empty };
+        var right = rightFlow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = new Padding(0, 1, 0, 0) };
+
+        // Botão + logo depois das abas: conta nova ou reabrir uma fechada.
+        addButton = new IconButton(Glyph.Add) { Margin = new Padding(4, 2, 0, 0) };
+        addButton.Click += (_, _) => ShowAddMenu();
 
         // Centro: barra de endereço (opcional) ou o título da conta ativa.
         centerHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 5, 12, 0), BackColor = Theme.Bar };
@@ -120,7 +127,7 @@ public class MainForm : Form
         muteButton.ToggledColor = Theme.StatusError;
         var reload = Button(Glyph.Refresh, "Recarregar esta conta (F5)", () => { Active.Core?.Reload(); FocusActive(); });
         var reloadAll = Button(Glyph.RefreshAll, "Recarregar todas as contas (Ctrl+Shift+R)", ReloadAll);
-        var home = Button(Glyph.Home, "Ir para a página do jogo", () => { Navigate(Active, state.HomeUrl); FocusActive(); });
+        var home = Button(Glyph.Home, "Ir para a página inicial", () => { Navigate(Active, state.HomeUrl); FocusActive(); });
         gridButton = new IconButton(Glyph.Grid, "Grade") { Width = 84 };
         gridButton.Click += (_, _) => ToggleGrid();
         tips.SetToolTip(gridButton, "Alternar entre abas e grade (Ctrl+G)");
@@ -143,42 +150,15 @@ public class MainForm : Form
         bar.Controls.Add(right);
         bar.Controls.Add(tabsFlow);
 
-        // Janela estreita: as abas encolhem (entre 90 e 150 px) para não ficarem embaixo dos botões.
-        bar.Resize += (_, _) =>
-        {
-            if (slots.Count == 0) return;
-            int free = bar.ClientSize.Width - right.Width - bar.Padding.Horizontal - 140;
-            int w = Math.Clamp(free / slots.Count - 2, 90, 150);
-            foreach (var s in slots) if (s.Tab.Width != w) s.Tab.Width = w;
-        };
+        // Janela estreita: as abas encolhem para não ficarem embaixo dos botões.
+        bar.Resize += (_, _) => ResizeTabs();
 
         // ---- Área das contas ----
         content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Content };
         content.Resize += (_, _) => LayoutSlots();
 
-        for (int i = 0; i < state.SlotCount; i++)
-        {
-            int idx = i;
-            var slot = new Slot { Index = i, S = state.Slots[i] };
-            slot.Menu = BuildSlotMenu(slot);
-
-            slot.Tab = new TabButton { ContextMenuStrip = slot.Menu };
-            slot.Tab.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) SetActive(idx); };
-            slot.Tab.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RenameSlot(idx); };
-
-            slot.Header = new GridHeader { ContextMenuStrip = slot.Menu, Visible = false };
-            slot.Header.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) SetActive(idx); };
-            slot.Header.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenInTabs(idx); };
-            slot.Header.ExpandClicked += (_, _) => OpenInTabs(idx);
-
-            slot.Host = new Panel { BackColor = Theme.Content, Bounds = content.ClientRectangle };
-            slot.View = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Content };
-            slot.Host.Controls.Add(slot.View);
-            slot.Host.Controls.Add(slot.Header);
-            content.Controls.Add(slot.Host);
-            tabsFlow.Controls.Add(slot.Tab);
-            slots.Add(slot);
-        }
+        tabsFlow.Controls.Add(addButton);
+        foreach (var ss in state.Slots) CreateSlot(ss);
 
         Controls.Add(content);
         Controls.Add(bar);
@@ -193,7 +173,7 @@ public class MainForm : Form
         tray.BalloonTipClicked += (_, _) =>
         {
             RestoreFromTray();
-            if (balloonSlot >= 0 && balloonSlot < slots.Count) SetActive(balloonSlot);
+            if (balloonSlot != null && slots.Contains(balloonSlot)) SetActive(balloonSlot.Index);
         };
 
         saveTimer = new System.Windows.Forms.Timer { Interval = 15000 };
@@ -238,7 +218,11 @@ public class MainForm : Form
         try
         {
             Directory.CreateDirectory(AppState.WebDataDir);
-            var opts = new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = BrowserArgs };
+            var opts = new CoreWebView2EnvironmentOptions
+            {
+                AdditionalBrowserArguments = BrowserArgs,
+                AreBrowserExtensionsEnabled = true, // extensões da pasta data\extensions
+            };
             env = await CoreWebView2Environment.CreateAsync(null, AppState.WebDataDir, opts);
         }
         catch (WebView2RuntimeNotFoundException)
@@ -250,35 +234,247 @@ public class MainForm : Form
             return;
         }
 
-        foreach (var slot in slots)
-        {
-            // Mesmo ambiente (um só processo principal), mas um PERFIL por conta:
-            // cookies, localStorage, IndexedDB e cache totalmente separados e persistentes.
-            var co = env.CreateCoreWebView2ControllerOptions();
-            co.ProfileName = $"conta{slot.Index + 1}";
-            try
-            {
-                await slot.View.EnsureCoreWebView2Async(env, co);
-            }
-            catch (Exception ex)
-            {
-                SetStatus(slot, SlotStatus.Error);
-                MessageBox.Show(this, $"Falha ao iniciar {slot.S.Name}:\n{ex.Message}", "PokeIdle Multi",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                continue;
-            }
-            SetupSlot(slot);
-            await ApplyFpsAsync(slot); // limite de FPS registrado ANTES de carregar o jogo
-            // Diagnóstico: marca cada página com o número da conta, para o script de medição saber quem é quem.
-            if (Program.Diagnostic)
-                await slot.Core.AddScriptToExecuteOnDocumentCreatedAsync($"window.__pmConta = {slot.Index + 1};");
-            Navigate(slot, string.IsNullOrEmpty(slot.S.Url) ? state.HomeUrl : slot.S.Url);
-        }
+        extensions = FindExtensions();
+        var extErrors = new List<string>();
+
+        foreach (var slot in slots.ToList())
+            await InitSlotAsync(slot, extErrors);
 
         initializing = false;
         LayoutSlots();
         UpdateToolbar();
         FocusActive();
+        ShowExtensionErrors(extErrors);
+    }
+
+    void ShowExtensionErrors(List<string> errors)
+    {
+        if (errors.Count > 0)
+            MessageBox.Show(this, "Não foi possível carregar uma extensão:\n\n" + string.Join("\n", errors.Distinct()),
+                "PokeIdle Multi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    /// <summary>Liga a conta ao navegador: perfil próprio, limite de FPS, extensões e então abre o jogo.</summary>
+    async Task InitSlotAsync(Slot slot, List<string> extErrors)
+    {
+        // Mesmo ambiente (um só processo principal), mas um PERFIL por conta:
+        // cookies, localStorage, IndexedDB e cache totalmente separados e persistentes.
+        var co = env.CreateCoreWebView2ControllerOptions();
+        co.ProfileName = slot.S.Profile;
+        try
+        {
+            await slot.View.EnsureCoreWebView2Async(env, co);
+        }
+        catch (Exception ex)
+        {
+            if (slot.Closed) return;
+            SetStatus(slot, SlotStatus.Error);
+            MessageBox.Show(this, $"Falha ao iniciar {slot.S.Name}:\n{ex.Message}", "PokeIdle Multi",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        if (slot.Closed) return;
+        try
+        {
+            SetupSlot(slot);
+            await ApplyFpsAsync(slot); // limite de FPS registrado ANTES de carregar o jogo
+            await LoadExtensionsAsync(slot, extensions, extErrors); // idem: extensões entram antes da página
+            if (slot.Closed) return;
+            // Diagnóstico: marca cada página com o número da conta, para o script de medição saber quem é quem.
+            if (Program.Diagnostic)
+                await slot.Core.AddScriptToExecuteOnDocumentCreatedAsync($"window.__pmConta = {slot.Index + 1};");
+            Navigate(slot, string.IsNullOrEmpty(slot.S.Url) ? state.HomeUrl : slot.S.Url);
+            if (slot == Active) FocusActive();
+        }
+        catch when (slot.Closed)
+        {
+            // A conta foi fechada enquanto ainda carregava: o navegador dela já foi descartado.
+        }
+    }
+
+    // ================= Abrir / fechar contas =================
+
+    /// <summary>Cria a aba e a área da conta (o navegador dela é ligado depois, em InitSlotAsync).</summary>
+    Slot CreateSlot(SlotState ss)
+    {
+        var slot = new Slot { Index = slots.Count, S = ss };
+        slot.Menu = BuildSlotMenu(slot);
+
+        slot.Tab = new TabButton { ContextMenuStrip = slot.Menu };
+        slot.Tab.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) SetActive(slot.Index);
+            else if (e.Button == MouseButtons.Middle) CloseSlot(slot); // botão do meio fecha, como no navegador
+        };
+        slot.Tab.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RenameSlot(slot.Index); };
+
+        slot.Header = new GridHeader { ContextMenuStrip = slot.Menu, Visible = false };
+        slot.Header.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) SetActive(slot.Index); };
+        slot.Header.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenInTabs(slot.Index); };
+        slot.Header.ExpandClicked += (_, _) => OpenInTabs(slot.Index);
+
+        slot.Host = new Panel { BackColor = Theme.Content, Bounds = content.ClientRectangle };
+        slot.View = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Content };
+        slot.Host.Controls.Add(slot.View);
+        slot.Host.Controls.Add(slot.Header);
+        content.Controls.Add(slot.Host);
+
+        // A aba entra logo antes do botão +.
+        tabsFlow.Controls.Add(slot.Tab);
+        tabsFlow.Controls.SetChildIndex(addButton, tabsFlow.Controls.Count - 1);
+        slots.Add(slot);
+        // Ao abrir o app as abas são criadas uma a uma e a ativa pode ainda não existir
+        // (o construtor atualiza todas no fim).
+        if (state.ActiveSlot < slots.Count) UpdateSlotVisuals(slot);
+        ResizeTabs();
+        return slot;
+    }
+
+    void ShowAddMenu()
+    {
+        if (slots.Count >= AppState.MaxSlots)
+        {
+            MessageBox.Show(this, $"O máximo é de {AppState.MaxSlots} contas abertas ao mesmo tempo.\nFeche uma para abrir outra.",
+                "PokeIdle Multi", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (state.ClosedSlots.Count == 0) { AddSlot(state.NewSlot()); return; }
+
+        var m = DarkMenuRenderer.NewMenu();
+        m.Items.Add("Nova conta (login limpo)", null, (_, _) => AddSlot(state.NewSlot()));
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(new ToolStripMenuItem("Reabrir conta fechada (continua logada):") { Enabled = false });
+        foreach (var closed in state.ClosedSlots)
+        {
+            var c = closed;
+            m.Items.Add("    " + c.Name, null, (_, _) => AddSlot(c));
+        }
+        m.Closed += (_, _) => BeginInvoke(m.Dispose);
+        m.Show(addButton, new Point(0, addButton.Height));
+    }
+
+    async void AddSlot(SlotState ss)
+    {
+        if (slots.Count >= AppState.MaxSlots || env == null) return;
+        state.ClosedSlots.Remove(ss);
+        state.Slots.Add(ss);
+        var slot = CreateSlot(ss);
+        SetActive(slot.Index); // visível já, para o navegador dela poder ser criado
+        SaveNow();
+        var errors = new List<string>();
+        await InitSlotAsync(slot, errors);
+        if (!slot.Closed) LayoutSlots();
+        ShowExtensionErrors(errors);
+    }
+
+    void CloseSlot(Slot slot)
+    {
+        if (slot.Closed) return;
+        if (slots.Count == 1)
+        {
+            MessageBox.Show(this, "Precisa ficar pelo menos uma conta aberta.", "PokeIdle Multi",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (MessageBox.Show(this,
+                $"Fechar a conta \"{slot.S.Name}\"?\n\nO login dela fica guardado: dá para reabrir pelo botão +.",
+                "Fechar conta", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            return;
+
+        var wasActive = slot == Active;
+        int index = slot.Index;
+        slot.Closed = true;
+        slot.RetryTimer?.Stop();
+        slot.RetryTimer?.Dispose();
+        if (balloonSlot == slot) balloonSlot = null;
+
+        // Guarda a URL atual e move para as fechadas (a mais recente primeiro).
+        state.Slots.Remove(slot.S);
+        state.ClosedSlots.Insert(0, slot.S);
+        slots.Remove(slot);
+        for (int i = 0; i < slots.Count; i++) slots[i].Index = i;
+
+        tabsFlow.Controls.Remove(slot.Tab);
+        content.Controls.Remove(slot.Host);
+        slot.View.Dispose(); // fecha o navegador desta conta (o perfil fica no disco)
+        slot.Host.Dispose();
+        slot.Tab.Dispose();
+        slot.Menu.Dispose();
+
+        if (state.ActiveSlot > index || (wasActive && state.ActiveSlot >= slots.Count))
+            state.ActiveSlot = Math.Max(0, state.ActiveSlot - 1);
+        state.ActiveSlot = Math.Clamp(state.ActiveSlot, 0, slots.Count - 1);
+        ResizeTabs();
+        UpdateTitle();
+        SetActive(state.ActiveSlot);
+        SaveNow();
+    }
+
+    /// <summary>As abas encolhem (entre 64 e 150 px) para caberem ao lado dos botões.</summary>
+    void ResizeTabs()
+    {
+        if (slots.Count == 0) return;
+        int free = bar.ClientSize.Width - rightFlow.Width - bar.Padding.Horizontal - addButton.Width - 150;
+        int w = Math.Clamp(free / slots.Count - 2, 64, 150);
+        foreach (var s in slots) if (s.Tab.Width != w) s.Tab.Width = w;
+        addButton.Enabled = true;
+        tips.SetToolTip(addButton, slots.Count >= AppState.MaxSlots
+            ? $"Máximo de {AppState.MaxSlots} contas abertas"
+            : state.ClosedSlots.Count > 0 ? "Abrir uma conta nova ou reabrir uma fechada (Ctrl+T)" : "Abrir uma conta nova (Ctrl+T)");
+    }
+
+    // ================= Extensões =================
+    // Cada extensão fica DESEMPACOTADA em data\extensions\<pasta> (com o manifest.json dentro).
+    // Ficam junto com os dados do usuário: fora do git, e cada conta guarda os dados da extensão no próprio perfil.
+
+    static string ExtensionsDir => Path.Combine(AppState.DataDir, "extensions");
+
+    static List<string> FindExtensions()
+    {
+        var list = new List<string>();
+        if (!Directory.Exists(ExtensionsDir)) return list;
+        foreach (var dir in Directory.GetDirectories(ExtensionsDir))
+        {
+            if (!File.Exists(Path.Combine(dir, "manifest.json"))) continue;
+            // Pacotes da Chrome Web Store trazem _metadata (assinatura da loja); o motor recusa pastas com "_".
+            var meta = Path.Combine(dir, "_metadata");
+            try { if (Directory.Exists(meta)) Directory.Delete(meta, true); } catch { }
+            list.Add(dir);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Instala (ou confirma) as extensões da pasta no perfil desta conta e remove as que saíram da pasta.
+    /// O motor guarda a extensão no perfil, mas a desinstala sozinho se os arquivos mudarem (atualização):
+    /// por isso ela é adicionada de novo a cada abertura.
+    /// </summary>
+    async Task LoadExtensionsAsync(Slot slot, List<string> folders, List<string> errors)
+    {
+        var profile = slot.Core.Profile;
+        var keep = new HashSet<string>();
+        bool allOk = true;
+        foreach (var dir in folders)
+        {
+            try
+            {
+                var ext = await profile.AddBrowserExtensionAsync(dir);
+                keep.Add(ext.Id);
+                if (!ext.IsEnabled) await ext.EnableAsync(true);
+            }
+            catch (Exception ex)
+            {
+                allOk = false;
+                errors.Add($"{Path.GetFileName(dir)}: {ex.Message}");
+            }
+        }
+        if (!allOk) return; // na dúvida, não remove nada
+        try
+        {
+            foreach (var ext in await profile.GetBrowserExtensionsAsync())
+                if (!keep.Contains(ext.Id)) await ext.RemoveAsync();
+        }
+        catch { }
     }
 
     void SetupSlot(Slot slot)
@@ -397,7 +593,7 @@ public class MainForm : Form
     {
         var timer = (System.Windows.Forms.Timer)sender;
         timer.Stop();
-        if (timer.Tag is not Slot s || s.Core == null) return;
+        if (timer.Tag is not Slot s || s.Core == null || s.Closed) return;
         if (s.Status is SlotStatus.Ok or SlotStatus.Loading) return;
         var url = string.IsNullOrEmpty(s.S.Url) ? state.HomeUrl : s.S.Url;
         if (s.Status == SlotStatus.Crashed) s.Core.Reload();
@@ -545,9 +741,10 @@ public class MainForm : Form
 
         if (state.GridMode)
         {
+            // 1 | 2 lado a lado | 2x2 | 3x2 | 4x2
             int n = slots.Count;
-            int cols = n == 1 ? 1 : 2;
-            int rows = n <= 2 ? 1 : 2;
+            int cols = n switch { 1 => 1, <= 4 => 2, <= 6 => 3, _ => 4 };
+            int rows = (n + cols - 1) / cols;
             for (int i = 0; i < n; i++)
             {
                 var s = slots[i];
@@ -753,7 +950,7 @@ public class MainForm : Form
 
     void UpdateAddressBar()
     {
-        addressShown = state.ShowAddressBar || addressTemporary;
+        addressShown = !state.HideAddressBar || addressTemporary;
         address.Visible = addressShown;
         infoLabel.Visible = !addressShown;
         if (addressShown && !address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
@@ -762,7 +959,7 @@ public class MainForm : Form
 
     void BeginAddressEdit()
     {
-        if (!state.ShowAddressBar) addressTemporary = true;
+        if (state.HideAddressBar) addressTemporary = true;
         UpdateAddressBar();
         address.Focus();
         address.SelectAll();
@@ -807,7 +1004,7 @@ public class MainForm : Form
         if (inTray && state.TrayNotify && (DateTime.Now - lastBalloon).TotalSeconds >= 8)
         {
             lastBalloon = DateTime.Now;
-            balloonSlot = s.Index;
+            balloonSlot = s;
             string vezes = s.Alerts == 1 ? "1 vez" : $"{s.Alerts} vezes";
             tray.ShowBalloonTip(4000, s.S.Name, $"Tocou um som ({vezes}). Clique para abrir.", ToolTipIcon.Info);
         }
@@ -864,16 +1061,15 @@ public class MainForm : Form
         if (f.ShowDialog(this) != DialogResult.OK || f.Result == null) { FocusActive(); return; }
         var r = f.Result;
 
-        bool needsRestart = r.SlotCount != state.SlotCount || r.MaxEconomy != state.MaxEconomy;
+        bool needsRestart = r.MaxEconomy != state.MaxEconomy;
         bool fpsChanged = r.ActiveFps != state.ActiveFps || r.OtherFps != state.OtherFps;
 
         if (!string.IsNullOrWhiteSpace(r.HomeUrl)) state.HomeUrl = NormalizeUrl(r.HomeUrl);
-        state.SlotCount = r.SlotCount;
         state.MaxEconomy = r.MaxEconomy;
         state.ActiveFps = r.ActiveFps;
         state.OtherFps = r.OtherFps;
         state.KeepAllActive = r.KeepAllActive;
-        state.ShowAddressBar = r.ShowAddressBar;
+        state.HideAddressBar = !r.ShowAddressBar;
         state.FlashOnAlert = r.FlashOnAlert;
         state.MinimizeToTray = r.MinimizeToTray;
         state.TrayNotify = r.TrayNotify;
@@ -885,7 +1081,7 @@ public class MainForm : Form
         UpdateToolbar();
 
         if (needsRestart)
-            MessageBox.Show(this, "Algumas mudanças (quantidade de contas / economia máxima) só valem depois de fechar e abrir o app.",
+            MessageBox.Show(this, "A economia máxima só muda depois de fechar e abrir o app.",
                 "PokeIdle Multi", MessageBoxButtons.OK, MessageBoxIcon.Information);
         FocusActive();
     }
@@ -908,10 +1104,12 @@ public class MainForm : Form
             case Keys.Control | Keys.Shift | Keys.R: ReloadAll(); return true;
             case Keys.Control | Keys.Oemcomma: OpenSettings(); return true;
             case Keys.F1: ShowShortcuts(); return true;
+            case Keys.Control | Keys.T: ShowAddMenu(); return true;
+            case Keys.Control | Keys.W: CloseSlot(Active); return true;
             case Keys.Control | Keys.Tab: SetActive((state.ActiveSlot + 1) % slots.Count); return true;
             case Keys.Control | Keys.Shift | Keys.Tab: SetActive((state.ActiveSlot + slots.Count - 1) % slots.Count); return true;
         }
-        for (int i = 0; i < slots.Count; i++)
+        for (int i = 0; i < Math.Min(slots.Count, 9); i++)
         {
             if (keyData == (Keys.Control | (Keys.D1 + i)) || keyData == (Keys.Control | (Keys.NumPad1 + i)))
             {
@@ -931,6 +1129,7 @@ public class MainForm : Form
 
     void UpdateSlotVisuals(Slot s)
     {
+        if (s.Closed) return;
         var color = Theme.ParseColor(s.S.Color);
         bool active = s == Active;
 
@@ -981,7 +1180,9 @@ public class MainForm : Form
         m.Items.Add(mute);
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Recarregar", null, (_, _) => s.Core?.Reload());
-        m.Items.Add("Ir para a página do jogo", null, (_, _) => Navigate(s, state.HomeUrl));
+        m.Items.Add("Ir para a página inicial", null, (_, _) => Navigate(s, state.HomeUrl));
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Fechar conta…", null, (_, _) => CloseSlot(s));
         mute.Click += (_, _) => ToggleMute(s);
         m.Opening += (_, _) => mute.Checked = s.S.Muted;
         return m;

@@ -64,7 +64,7 @@ class DarkDialog : Form
 sealed class SettingsResult
 {
     public string HomeUrl;
-    public int SlotCount, ActiveFps, OtherFps;
+    public int ActiveFps, OtherFps;
     public bool MaxEconomy, KeepAllActive, ShowAddressBar, FlashOnAlert, MinimizeToTray, TrayNotify;
 }
 
@@ -75,7 +75,7 @@ sealed class SettingsForm : DarkDialog
     static readonly int[] OtherFpsOptions = { 30, 15, 10, 5, 2 };
 
     readonly TextBox url;
-    readonly ComboBox slotCount, activeFps, otherFps;
+    readonly ComboBox activeFps, otherFps;
     readonly CheckBox maxEco, keepAll, showAddress, flash, toTray, trayNotify;
 
     public SettingsResult Result { get; private set; }
@@ -83,18 +83,14 @@ sealed class SettingsForm : DarkDialog
     public SettingsForm(AppState s, Action showShortcuts)
     {
         Text = "Configurações";
-        ClientSize = new Size(500, 560);
+        ClientSize = new Size(500, 530);
         int x = 20, w = 460, y = 16;
 
         Controls.Add(SectionLabel("Jogo", x, y)); y += 22;
-        Controls.Add(new Label { Text = "Endereço (URL) do jogo — onde as contas novas abrem:", Location = new Point(x, y), AutoSize = true }); y += 22;
+        Controls.Add(new Label { Text = "Página inicial (URL) — onde as contas novas abrem:", Location = new Point(x, y), AutoSize = true }); y += 22;
         url = new TextBox { Text = s.HomeUrl, Location = new Point(x, y), Width = w, BackColor = Theme.Surface, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
-        Controls.Add(url); y += 34;
-
-        Controls.Add(new Label { Text = "Quantidade de contas:", Location = new Point(x, y + 4), AutoSize = true });
-        slotCount = Combo(new[] { "1", "2", "3", "4" }, s.SlotCount - 1, x + 300, y, 160);
-        Controls.Add(slotCount); y += 26;
-        Controls.Add(Hint("Exige reabrir o app. Os logins das contas removidas continuam guardados.", x, y, w)); y += 30;
+        Controls.Add(url); y += 26;
+        Controls.Add(Hint("Para abrir ou fechar contas, use o botão + ao lado das abas e o botão direito na aba.", x, y, w)); y += 30;
 
         Controls.Add(SectionLabel("Desempenho", x, y)); y += 22;
         Controls.Add(new Label { Text = "FPS da conta que você está vendo:", Location = new Point(x, y + 4), AutoSize = true });
@@ -113,7 +109,7 @@ sealed class SettingsForm : DarkDialog
         trayNotify = Check("Avisar na bandeja qual conta tocou som (quando minimizado)", s.TrayNotify, x, y); y += 34;
 
         Controls.Add(SectionLabel("Interface", x, y)); y += 22;
-        showAddress = Check("Mostrar a barra de endereço (Ctrl+L mostra temporariamente)", s.ShowAddressBar, x, y); y += 40;
+        showAddress = Check("Mostrar a barra de endereço (se desligada, Ctrl+L mostra temporariamente)", !s.HideAddressBar, x, y); y += 40;
 
         var folder = DialogButton("Pasta de dados", DialogResult.None);
         folder.Size = new Size(120, 30);
@@ -139,7 +135,6 @@ sealed class SettingsForm : DarkDialog
         ok.Click += (_, _) => Result = new SettingsResult
         {
             HomeUrl = url.Text.Trim(),
-            SlotCount = slotCount.SelectedIndex + 1,
             ActiveFps = ActiveFpsOptions[activeFps.SelectedIndex],
             OtherFps = OtherFpsOptions[otherFps.SelectedIndex],
             MaxEconomy = maxEco.Checked,
@@ -193,8 +188,10 @@ sealed class ShortcutsForm : DarkDialog
 {
     static readonly (string Keys, string What)[] Items =
     {
-        ("Ctrl+1 … Ctrl+4", "Ir para a conta"),
+        ("Ctrl+1 … Ctrl+8", "Ir para a conta"),
         ("Ctrl+Tab / Ctrl+Shift+Tab", "Próxima / anterior"),
+        ("Ctrl+T  ou  botão +", "Abrir conta nova / reabrir fechada"),
+        ("Ctrl+W  ou  botão do meio", "Fechar a conta (login fica guardado)"),
         ("Ctrl+G", "Alternar abas / grade"),
         ("Ctrl+M", "Mudo na conta atual"),
         ("Ctrl+L", "Barra de endereço"),
@@ -204,7 +201,7 @@ sealed class ShortcutsForm : DarkDialog
         ("Ctrl+,", "Configurações"),
         ("F1", "Esta ajuda"),
         ("Duplo clique na aba", "Renomear a conta"),
-        ("Botão direito na aba", "Renomear, cor, mudo, recarregar"),
+        ("Botão direito na aba", "Renomear, cor, mudo, recarregar, fechar"),
         ("Grade: clique no cabeçalho", "Selecionar a conta"),
         ("Grade: duplo clique / ⤢", "Abrir a conta em tela cheia"),
     };
