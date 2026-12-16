@@ -13,6 +13,28 @@ public class SlotState
     public double ZoomTabs { get; set; } = 1.0;
     public double ZoomGrid { get; set; } = 0.6;
     public bool Muted { get; set; }
+    /// <summary>Assistir as lives da lista (Twitch/Kick) com o login desta conta, para juntar pontos do canal.</summary>
+    public bool WatchLives { get; set; }
+}
+
+/// <summary>Saldo de pontos de uma conta num canal.</summary>
+public class PointsEntry
+{
+    /// <summary>Saldo na última leitura (-1 = ainda não lido).</summary>
+    public long Balance { get; set; } = -1;
+    /// <summary>Soma do que entrou desde a primeira leitura (resgates não descontam).</summary>
+    public long Farmed { get; set; }
+    /// <summary>O que entrou hoje (zera à meia-noite; vale só se TodayDate é hoje).</summary>
+    public long FarmedToday { get; set; }
+    public DateTime TodayDate { get; set; }
+    /// <summary>Ganho de hoje, já considerando a virada do dia.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long Today => TodayDate == DateTime.Today ? FarmedToday : 0;
+    /// <summary>Primeira leitura (o "farmado" conta a partir daqui).</summary>
+    public DateTime Since { get; set; }
+    public DateTime Updated { get; set; }
+    /// <summary>Última vez que a conta assistiu este canal (só os assistidos no dia são lidos).</summary>
+    public DateTime Watched { get; set; }
 }
 
 /// <summary>Tudo que o app lembra entre execuções. Salvo em data\state.json ao lado do .exe.</summary>
@@ -50,6 +72,15 @@ public class AppState
     public int ActiveFps { get; set; } = 30;
     /// <summary>FPS máximo das outras contas: na grade, atrás da aba ativa ou com o app minimizado (0 = sem limite).</summary>
     public int OtherFps { get; set; } = 10;
+
+    /// <summary>Canais da Twitch para assistir, em ordem de preferência (só os 2 primeiros ao vivo contam).</summary>
+    public List<string> TwitchChannels { get; set; } = new();
+    /// <summary>Canais da Kick para assistir, em ordem de preferência.</summary>
+    public List<string> KickChannels { get; set; } = new();
+    /// <summary>Quantas lives cada conta assiste por plataforma (1 ou 2; a Twitch só conta 2).</summary>
+    public int LivesPerPlatform { get; set; } = 2;
+    /// <summary>Pontos de canal de cada conta: "perfil|twitch|canal" -> saldo e quanto já entrou.</summary>
+    public Dictionary<string, PointsEntry> Points { get; set; } = new();
 
     public int WinX { get; set; }
     public int WinY { get; set; }
@@ -113,7 +144,16 @@ public class AppState
         ActiveSlot = Math.Clamp(ActiveSlot, 0, Slots.Count - 1);
         ActiveFps = Math.Clamp(ActiveFps, 0, 240);
         OtherFps = Math.Clamp(OtherFps, 0, 240);
+        TwitchChannels = CleanChannels(TwitchChannels);
+        KickChannels = CleanChannels(KickChannels);
+        LivesPerPlatform = Math.Clamp(LivesPerPlatform, 1, LiveWatcher.MaxPerPlatform);
+        Points ??= new();
+        foreach (var k in Points.Where(p => p.Value == null || p.Value.Watched == default).Select(p => p.Key).ToList())
+            Points.Remove(k); // canal nunca assistido (lido por engano numa versão anterior)
     }
+
+    public static List<string> CleanChannels(IEnumerable<string> list) =>
+        (list ?? Enumerable.Empty<string>()).Select(LiveWatcher.ParseChannel).Where(c => c != null).Distinct().ToList();
 
     /// <summary>Conta nova, com um perfil ainda não usado por nenhuma conta (aberta ou fechada): login limpo.</summary>
     public SlotState NewSlot()

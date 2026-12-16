@@ -40,6 +40,7 @@ public class MainForm : Form
         public System.Windows.Forms.Timer RetryTimer;
         public DateTime RetryAt;
         public bool Closed; // a aba foi fechada (tarefas em andamento param)
+        public Dictionary<string, string> ExtIds = new(); // pasta da extensão -> id dela neste perfil
     }
 
     readonly AppState state;
@@ -48,7 +49,8 @@ public class MainForm : Form
     readonly FlowLayoutPanel tabsFlow, rightFlow;
     readonly TextBox address;
     readonly Label infoLabel;
-    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton;
+    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton, livesButton;
+    LiveWatcher lives;
     List<string> extensions = new();
     readonly ToolTip tips = DarkTips.Create();
     readonly System.Windows.Forms.Timer saveTimer;
@@ -132,6 +134,12 @@ public class MainForm : Form
         gridButton.Click += (_, _) => ToggleGrid();
         tips.SetToolTip(gridButton, "Alternar entre abas e grade (Ctrl+G)");
         keepActiveButton = Button(Glyph.Bolt, "", ToggleKeepActive);
+        var extButton = new IconButton("", "Extensões");
+        extButton.Click += (_, _) => ShowExtensionsMenu(extButton);
+        tips.SetToolTip(extButton, "Páginas das extensões instaladas (ex.: Cockpit), com o login da conta ativa");
+        livesButton = new IconButton("", "Lives");
+        livesButton.Click += (_, _) => ShowLivesMenu(livesButton);
+        tips.SetToolTip(livesButton, "Assistir lives da Twitch e da Kick para juntar pontos do canal");
         var settings = Button(Glyph.Settings, "Configurações (Ctrl+,)", OpenSettings);
         var help = Button(Glyph.Help, "Atalhos (F1)", ShowShortcuts);
 
@@ -142,7 +150,7 @@ public class MainForm : Form
         {
             zoomOut, zoomButton, zoomIn, muteButton,
             reload, reloadAll, home,
-            gridButton, keepActiveButton, settings, help,
+            gridButton, keepActiveButton, livesButton, extButton, settings, help,
         });
 
         // Ordem importa no WinForms: o último adicionado é encaixado primeiro.
@@ -181,7 +189,7 @@ public class MainForm : Form
         saveTimer.Start();
 
         Shown += async (_, _) => await InitAsync();
-        FormClosing += (_, _) => { CaptureWindow(); SaveNow(); };
+        FormClosing += (_, _) => { CaptureWindow(); SaveNow(); lives?.Dispose(); };
         FormClosed += (_, _) => tray.Dispose();
         // Voltou para a janela: a conta que está na tela já foi "vista".
         Activated += (_, _) => ClearAlerts(Active);
@@ -245,6 +253,13 @@ public class MainForm : Form
         UpdateToolbar();
         FocusActive();
         ShowExtensionErrors(extErrors);
+
+        // Lives (pontos do canal): só abre alguma coisa se houver conta marcada e canais na lista.
+        lives = new LiveWatcher(this, state, () => slots.Select(s => s.S),
+            profile => slots.FirstOrDefault(s => s.S.Profile == profile && !s.Closed)?.Core?.CookieManager);
+        lives.Changed += UpdateLivesButton;
+        UpdateLivesButton();
+        ProcessMonitor.Start(() => new[] { ("jogo", env), ("lives", lives?.Env) });
     }
 
     void ShowExtensionErrors(List<string> errors)
@@ -365,6 +380,7 @@ public class MainForm : Form
         await InitSlotAsync(slot, errors);
         if (!slot.Closed) LayoutSlots();
         ShowExtensionErrors(errors);
+        if (ss.WatchLives) lives?.CheckNow();
     }
 
     void CloseSlot(Slot slot)
@@ -408,6 +424,7 @@ public class MainForm : Form
         UpdateTitle();
         SetActive(state.ActiveSlot);
         SaveNow();
+        if (slot.S.WatchLives) lives?.CheckNow(); // as lives desta conta fecham junto
     }
 
     /// <summary>As abas encolhem (entre 64 e 150 px) para caberem ao lado dos botões.</summary>
@@ -444,6 +461,314 @@ public class MainForm : Form
         return list;
     }
 
+    /// <summary>Nome da extensão e as páginas próprias dela que dá para abrir numa janela.</summary>
+    static (string Name, List<(string Label, string Page)> Pages) ReadExtensionInfo(string dir)
+    {
+        string name = Path.GetFileName(dir);
+        var pages = new List<(string Label, string Page)>();
+        void Add(string label, string page)
+        {
+            if (string.IsNullOrWhiteSpace(page)) return;
+            page = page.Replace('\\', '/').TrimStart('/');
+            if (!pages.Any(p => p.Page.Equals(page, StringComparison.OrdinalIgnoreCase))) pages.Add((label, page));
+        }
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            var root = doc.RootElement;
+            string Str(params string[] path)
+            {
+                var e = root;
+                foreach (var p in path)
+                    if (e.ValueKind != System.Text.Json.JsonValueKind.Object || !e.TryGetProperty(p, out e)) return null;
+                return e.ValueKind == System.Text.Json.JsonValueKind.String ? e.GetString() : null;
+            }
+            var n = Str("short_name") ?? Str("name");
+            if (!string.IsNullOrWhiteSpace(n) && !n.StartsWith("__MSG_")) name = n;
+            Add("Janela da extensão", Str("action", "default_popup") ?? Str("browser_action", "default_popup"));
+            Add("Opções", Str("options_ui", "page") ?? Str("options_page"));
+        }
+        catch { }
+        // Páginas .html na raiz (ex.: cockpit.html, que a extensão abriria pelo ícone na barra do navegador).
+        foreach (var f in Directory.GetFiles(dir, "*.html"))
+        {
+            var label = Path.GetFileNameWithoutExtension(f);
+            label = label.Length > 0 ? char.ToUpper(label[0]) + label[1..] : label;
+            Add(label, Path.GetFileName(f));
+        }
+        return (name, pages);
+    }
+
+    readonly Dictionary<string, ProfileWindow> profileWindows = new();
+
+    void ShowExtensionsMenu(Control anchor)
+    {
+        var m = DarkMenuRenderer.NewMenu();
+        var slot = Active;
+        m.Items.Add(new ToolStripMenuItem($"Conta: {slot.S.Name}") { Enabled = false });
+        if (extensions.Count == 0)
+            m.Items.Add(new ToolStripMenuItem("Nenhuma extensão instalada") { Enabled = false });
+        foreach (var dir in extensions)
+        {
+            var (name, pages) = ReadExtensionInfo(dir);
+            if (pages.Count == 0)
+                m.Items.Add(new ToolStripMenuItem($"{name} (age só dentro do jogo)") { Enabled = false });
+            foreach (var (label, page) in pages)
+            {
+                var d = dir; var n = name; var p = page;
+                m.Items.Add($"{name}: abrir {label}", null, (_, _) => OpenExtensionPage(slot, d, n, p));
+            }
+        }
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Abrir a pasta de extensões", null, (_, _) =>
+        {
+            Directory.CreateDirectory(ExtensionsDir);
+            System.Diagnostics.Process.Start("explorer.exe", ExtensionsDir);
+        });
+        m.Closed += (_, _) => BeginInvoke(m.Dispose);
+        m.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    async void OpenExtensionPage(Slot s, string dir, string name, string page)
+    {
+        if (env == null || s.Core == null || s.Closed)
+        {
+            MessageBox.Show(this, "Esta conta ainda está carregando. Tente de novo em alguns segundos.", "PokeIdle Multi");
+            return;
+        }
+        if (!s.ExtIds.TryGetValue(dir, out var id))
+        {
+            MessageBox.Show(this, $"A extensão {name} não carregou nesta conta.", "PokeIdle Multi",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        await OpenProfileWindow(env, s, $"{name} — {s.S.Name}", $"chrome-extension://{id}/{page}");
+    }
+
+    /// <summary>
+    /// Janela avulsa com o login desta conta (no navegador do jogo ou no das lives, conforme <paramref name="e"/>).
+    /// Uma por conta e endereço: se já estiver aberta, vem para frente.
+    /// </summary>
+    async Task OpenProfileWindow(CoreWebView2Environment e, Slot s, string title, string url, Action closed = null)
+    {
+        if (e == null || s.Closed) return;
+        var key = s.S.Profile + "|" + url;
+        if (profileWindows.TryGetValue(key, out var open) && !open.IsDisposed)
+        {
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+            return;
+        }
+        var w = new ProfileWindow(title, Icon);
+        profileWindows[key] = w;
+        w.FormClosed += (_, _) => { profileWindows.Remove(key); closed?.Invoke(); };
+        w.Show();
+        await w.LoadAsync(e, s.S.Profile, url);
+    }
+
+    // ================= Lives (pontos do canal na Twitch / Kick) =================
+
+    void ShowLivesMenu(Control anchor)
+    {
+        var m = DarkMenuRenderer.NewMenu();
+        var slot = Active;
+        m.Items.Add(new ToolStripMenuItem($"Conta: {slot.S.Name}") { Enabled = false });
+        var watch = new ToolStripMenuItem("Assistir lives nesta conta") { Checked = slot.S.WatchLives };
+        watch.Click += (_, _) =>
+        {
+            slot.S.WatchLives = !slot.S.WatchLives;
+            SaveNow();
+            if (slot.S.WatchLives && state.TwitchChannels.Count + state.KickChannels.Count == 0) OpenLivesDialog();
+            else lives?.CheckNow();
+            UpdateLivesButton();
+        };
+        m.Items.Add(watch);
+        m.Items.Add("Entrar na Twitch nesta conta…", null,
+            (_, _) => OpenLivePage(slot, $"Twitch — {slot.S.Name}", "https://www.twitch.tv/login"));
+        m.Items.Add("Entrar na Kick nesta conta…", null,
+            (_, _) => OpenLivePage(slot, $"Kick — {slot.S.Name}", "https://kick.com/"));
+
+        // Todas as contas de uma vez.
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Assistir em todas as contas logadas", null, (_, _) => WatchAllLogged());
+        var stopAll = m.Items.Add("Parar de assistir em todas as contas", null, (_, _) => StopAllLives());
+        stopAll.Enabled = slots.Any(s => s.S.WatchLives);
+
+        // O que esta conta está assistindo agora (clique abre o canal para resgatar o bônus).
+        m.Items.Add(new ToolStripSeparator());
+        var mine = lives?.LivesOf(slot.S.Profile) ?? new();
+        var login = lives?.LoginOf(slot.S.Profile);
+        if (!slot.S.WatchLives)
+            m.Items.Add(new ToolStripMenuItem("Esta conta não está assistindo lives") { Enabled = false });
+        else if (login is { Twitch: false, Kick: false })
+            m.Items.Add(new ToolStripMenuItem("Sem login na Twitch nem na Kick nesta conta") { Enabled = false });
+        else if (mine.Count == 0)
+            m.Items.Add(new ToolStripMenuItem(lives?.LastCheck == default
+                ? "Procurando lives ao vivo…"
+                : "Nenhum canal da lista ao vivo agora") { Enabled = false });
+        foreach (var l in mine.OrderBy(l => l.Platform))
+        {
+            var live = l;
+            var text = $"{(live.Platform == LivePlatform.Twitch ? "Twitch" : "Kick")}: {live.Channel}";
+            text += live.Playing ? "  ● assistindo" : "  ○ carregando";
+            if (live.Playing && live.Height > 0) text += $" {live.Height}p";
+            if (live.Balance.Length > 0) text += $"  —  {live.Balance} pontos";
+            if (live.Bonus > 0) text += $"  (+{live.Bonus} baú)";
+            m.Items.Add(text, null, (_, _) => OpenChannel(slot, live.Platform, live.Channel));
+        }
+        if (slot.S.WatchLives && login is { } lg && lg.Twitch != lg.Kick)
+            m.Items.Add(new ToolStripMenuItem(lg.Twitch ? "Kick: sem login nesta conta" : "Twitch: sem login nesta conta") { Enabled = false });
+
+        // Abrir qualquer canal da lista (para resgatar pontos que já juntou).
+        var open = new ToolStripMenuItem("Abrir canal para resgatar");
+        foreach (var (p, list) in new[] { (LivePlatform.Twitch, state.TwitchChannels), (LivePlatform.Kick, state.KickChannels) })
+            foreach (var ch in list)
+            {
+                var plat = p; var c = ch;
+                var on = lives?.IsLive(p, ch);
+                var mark = on == true ? "●" : on == false ? "○" : "?";
+                open.DropDownItems.Add($"{mark}  {(p == LivePlatform.Twitch ? "Twitch" : "Kick")}: {ch}", null,
+                    (_, _) => OpenChannel(slot, plat, c));
+            }
+        if (open.DropDownItems.Count == 0) open.Enabled = false;
+        else
+        {
+            open.DropDown.Renderer = new DarkMenuRenderer();
+            open.DropDown.BackColor = Theme.Surface;
+            open.DropDown.ForeColor = Theme.Text;
+        }
+        m.Items.Add(open);
+
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Pontos por conta…", null, (_, _) => OpenPointsWindow());
+        m.Items.Add("Canais e contas…", null, (_, _) => OpenLivesDialog());
+        m.Items.Add("Checar agora", null, (_, _) => lives?.CheckNow());
+        if (lives?.LastCheck is { } t && t != default)
+            m.Items.Add(new ToolStripMenuItem($"{LivesSummary()} · checado às {t:HH:mm}") { Enabled = false });
+        m.Closed += (_, _) => BeginInvoke(m.Dispose);
+        m.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    void OpenChannel(Slot s, LivePlatform p, string ch) =>
+        OpenLivePage(s, $"{(p == LivePlatform.Twitch ? "Twitch" : "Kick")}: {ch} — {s.S.Name}", LiveWatcher.Url(p, ch));
+
+    /// <summary>Página da Twitch/Kick com o login desta conta no navegador das lives (é onde as lives rodam).</summary>
+    async void OpenLivePage(Slot s, string title, string url)
+    {
+        if (lives == null)
+        {
+            MessageBox.Show(this, "O app ainda está carregando. Tente de novo em alguns segundos.", "PokeIdle Multi");
+            return;
+        }
+        try
+        {
+            // Ao fechar a janela (ex.: depois de entrar na conta), o login é conferido de novo.
+            await OpenProfileWindow(await lives.GetEnvAsync(), s, title, url, () =>
+            {
+                lives?.ForgetLogin(s.S.Profile);
+                if (s.S.WatchLives) lives?.CheckNow();
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Não foi possível abrir o navegador das lives:\n" + ex.Message, "PokeIdle Multi",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>Marca para assistir todas as contas abertas com login na Twitch ou na Kick; desmarca as sem login.</summary>
+    async void WatchAllLogged()
+    {
+        if (lives == null) return;
+        Cursor = Cursors.WaitCursor;
+        var with = new List<string>();
+        var without = new List<string>();
+        try
+        {
+            foreach (var s in slots.ToList())
+            {
+                var (t, k) = await lives.RefreshLoginAsync(s.S.Profile);
+                if (s.Closed) continue;
+                s.S.WatchLives = t || k;
+                if (t || k) with.Add($"{s.S.Name} ({(t && k ? "Twitch e Kick" : t ? "Twitch" : "Kick")})");
+                else without.Add(s.S.Name);
+            }
+        }
+        finally { Cursor = Cursors.Default; }
+        SaveNow();
+        UpdateLivesButton();
+
+        var msg = with.Count == 0
+            ? "Nenhuma conta aberta tem login na Twitch ou na Kick.\nUse \"Entrar na Twitch/Kick nesta conta\" no menu Lives."
+            : "Assistindo em:\n  " + string.Join("\n  ", with);
+        if (with.Count > 0 && without.Count > 0) msg += "\n\nSem login (não abre lives):\n  " + string.Join("\n  ", without);
+        MessageBox.Show(this, msg, "Lives", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+        if (with.Count > 0 && state.TwitchChannels.Count + state.KickChannels.Count == 0) OpenLivesDialog();
+        else lives.CheckNow();
+    }
+
+    void StopAllLives()
+    {
+        foreach (var s in slots) s.S.WatchLives = false;
+        SaveNow();
+        lives?.CheckNow(); // fecha todas as lives
+        UpdateLivesButton();
+    }
+
+    /// <summary>Janela com o saldo e o que cada conta já farmou em cada canal da lista.</summary>
+    void OpenPointsWindow()
+    {
+        if (lives == null) return;
+        // Contas abertas e fechadas (o login das fechadas continua guardado no perfil).
+        var all = slots.Select(s => s.S).Concat(state.ClosedSlots).ToList();
+        using var f = new PointsForm(state, all, Active?.S.Profile, async profiles =>
+        {
+            foreach (var p in profiles) await lives.RefreshPointsAsync(p);
+        });
+        f.ShowDialog(this);
+        if (f.ChosenChannel is { } c)
+        {
+            // Conta fechada: abre do mesmo jeito, com o login guardado no perfil dela.
+            var slot = slots.FirstOrDefault(s => s.S.Profile == c.Profile && !s.Closed) ??
+                       new Slot { S = all.First(a => a.Profile == c.Profile) };
+            OpenChannel(slot, c.Platform, c.Channel);
+        }
+        else FocusActive();
+    }
+
+    void OpenLivesDialog()
+    {
+        using var f = new LivesForm(state, slots.Select(s => s.S).ToList());
+        if (f.ShowDialog(this) != DialogResult.OK || f.TwitchChannels == null) { FocusActive(); return; }
+        state.TwitchChannels = f.TwitchChannels;
+        state.KickChannels = f.KickChannels;
+        state.LivesPerPlatform = f.PerPlatform;
+        foreach (var s in slots) s.S.WatchLives = f.WatchingProfiles.Contains(s.S.Profile);
+        SaveNow();
+        lives?.CheckNow();
+        UpdateLivesButton();
+        FocusActive();
+    }
+
+    string LivesSummary()
+    {
+        int n = lives?.Lives.Count ?? 0;
+        int accounts = lives?.Lives.Select(l => l.Profile).Distinct().Count() ?? 0;
+        return n == 0 ? "Nenhuma live aberta" : $"{n} live{(n > 1 ? "s" : "")} em {accounts} conta{(accounts > 1 ? "s" : "")}";
+    }
+
+    void UpdateLivesButton()
+    {
+        if (IsDisposed) return;
+        int n = lives?.Lives.Count ?? 0;
+        livesButton.Toggled = n > 0;
+        int marked = slots.Count(s => s.S.WatchLives);
+        tips.SetToolTip(livesButton, marked == 0
+            ? "Assistir lives da Twitch e da Kick para juntar pontos do canal (nenhuma conta marcada)"
+            : $"Lives: {LivesSummary()} ({marked} conta{(marked > 1 ? "s" : "")} marcada{(marked > 1 ? "s" : "")}).\nCada live roda escondida, sem som, sem chat e na menor qualidade.");
+    }
+
     /// <summary>
     /// Instala (ou confirma) as extensões da pasta no perfil desta conta e remove as que saíram da pasta.
     /// O motor guarda a extensão no perfil, mas a desinstala sozinho se os arquivos mudarem (atualização):
@@ -460,6 +785,7 @@ public class MainForm : Form
             {
                 var ext = await profile.AddBrowserExtensionAsync(dir);
                 keep.Add(ext.Id);
+                slot.ExtIds[dir] = ext.Id;
                 if (!ext.IsEnabled) await ext.EnableAsync(true);
             }
             catch (Exception ex)
