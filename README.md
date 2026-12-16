@@ -7,7 +7,7 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 ## Recursos
 
 - **Até 8 contas isoladas.** Cada aba usa um perfil próprio, com cookies, localStorage, IndexedDB e cache separados e persistentes.
-- **Abrir e fechar contas na hora.** O botão **+** (ou `Ctrl+T`) abre uma conta nova ou reabre uma fechada. Para fechar, use o botão direito na aba, `Ctrl+W` ou o botão do meio do mouse. O login da conta fechada fica guardado.
+- **Abrir e fechar contas na hora.** O botão **+** (ou `Ctrl+T`) abre uma conta nova ou reabre uma fechada. Para fechar, use o botão direito na aba, `Ctrl+W` ou o botão do meio do mouse. O login da conta fechada fica guardado. Para não acumular contas, **Fechar e apagar o login** (botão direito na aba) e **Apagar conta fechada** (botão +) apagam de vez o login e os dados da conta.
 - **Abas ou grade**, alternando com o botão ou com `Ctrl+G`. A grade se ajusta à quantidade de contas (2x2, 3x2, 4x2).
 - **Extensões do Chrome/Edge.** O app carrega as extensões que estiverem em `data\extensions\` em todas as contas (veja abaixo). O botão **Extensões** abre as páginas delas (ex.: painel/opções) com o login da conta ativa.
 - **Lives da Twitch e da Kick (pontos do canal).** Cada conta pode assistir os canais da sua lista escondido, para juntar os pontos que o PokeIdle troca por bônus. Uma janela mostra quanto cada conta farmou (veja abaixo).
@@ -23,7 +23,7 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 - **Nome e cor por conta.** Duplo clique na aba para renomear, ou botão direito para mais opções.
 - **Zoom por conta, separado para abas e grade.** Por exemplo, 100% nas abas e 60% na grade.
 - **Mudo por conta**, recarregar uma conta ou todas, e barra de endereço para abrir qualquer site. Ela pode ser escondida no ⚙.
-- **Interface escura**, com ícone próprio, configurações numa janela só (⚙) e ajuda de atalhos (F1).
+- **Interface escura e moderna**: abas em pílula, botões agrupados, barra de endereço compacta, menus arredondados, configurações numa janela só (⚙) e ajuda de atalhos (F1).
 - **Leve.** As contas compartilham um único processo principal do motor, e a interface só redesenha quando algo muda.
 
 ## Atalhos
@@ -78,7 +78,7 @@ No PokeIdle, assistir os canais oficiais na Twitch e na Kick rende pontos do can
 
 Para gastar o mínimo, cada live roda **escondida, sem som, sem chat e em 160p**, só com o player oficial (sem o resto do site), num navegador separado do jogo, sem imagens, propagandas e rastreadores. Com 4 lives, o gasto medido ficou em ~1–2% de CPU. O baú de bônus da Twitch (+50) é pego sozinho. Os resgates são feitos por você: clique no canal no menu Lives para abri-lo com o login da conta.
 
-**Pontos por conta…** abre uma janela com o saldo de cada conta nos canais que ela assistiu, quanto entrou **hoje** (zera à meia-noite) e o total **farmado**. Resgates não descontam. Os saldos são lidos direto da Twitch e da Kick, a cada 10 minutos, e só dos canais assistidos no dia.
+**Pontos por conta…** abre uma janela com cartões de totais e a lista de canais: o saldo de cada conta nos canais que ela assistiu, quanto entrou **hoje** (zera à meia-noite) e o total **farmado**. Resgates não descontam. Os saldos são lidos direto da Twitch e da Kick, a cada 10 minutos, e só dos canais assistidos no dia.
 
 ## Diagnóstico de desempenho
 

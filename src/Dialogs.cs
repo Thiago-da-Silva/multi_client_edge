@@ -332,18 +332,20 @@ sealed class LivesForm : DarkDialog
     };
 }
 
-/// <summary>Pontos de canal de cada conta: saldo e quanto já farmou em cada canal da lista.</summary>
+/// <summary>Pontos de canal de cada conta: cartões com os totais e uma lista desenhada à mão (sem grade antiga).</summary>
 sealed class PointsForm : DarkDialog
 {
-    const string AllAccounts = "Todas as contas";
-
     readonly AppState state;
     readonly List<SlotState> accounts;
     readonly Func<IReadOnlyList<string>, Task> refresh;
-    readonly ComboBox account;
-    readonly DataGridView grid;
-    readonly Label total, status;
-    readonly Button update;
+    readonly FlowLayoutPanel chips;
+    readonly List<IconButton> chipButtons = new();
+    readonly IconButton update;
+    readonly MetricCard balanceCard, todayCard, farmedCard;
+    readonly PointsList list;
+    readonly Label footer;
+    int selected; // 0 = todas as contas; i = accounts[i - 1]
+    bool busy;
 
     /// <summary>Canal escolhido com duplo clique (para abrir e resgatar): perfil, plataforma, canal.</summary>
     public (string Profile, LivePlatform Platform, string Channel)? ChosenChannel { get; private set; }
@@ -355,114 +357,79 @@ sealed class PointsForm : DarkDialog
         this.accounts = accounts;
         this.refresh = refresh;
         Text = "Pontos dos canais";
-        ClientSize = new Size(620, 500);
-        int x = 20, w = 580, y = 16;
+        ClientSize = new Size(640, 580);
+        KeyPreview = true;
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        int x = 20, w = 600;
 
-        Controls.Add(new Label { Text = "Conta:", Location = new Point(x, y + 4), AutoSize = true });
-        account = new ComboBox
+        // Contas como "chips" (em vez de lista suspensa) + atualizar.
+        chips = new FlowLayoutPanel
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Theme.Surface,
-            ForeColor = Theme.Text,
-            Location = new Point(x + 56, y),
-            Width = 240,
+            Location = new Point(x, 16), Size = new Size(w - 40, 64),
+            WrapContents = true, BackColor = Theme.Bar, Padding = Padding.Empty,
         };
-        account.Items.Add(AllAccounts);
-        foreach (var a in accounts) account.Items.Add(a.Name);
-        int sel = accounts.FindIndex(a => a.Profile == selectedProfile);
-        account.SelectedIndex = sel >= 0 ? sel + 1 : 0;
-        Controls.Add(account);
-
-        update = DialogButton("Atualizar", DialogResult.None);
-        update.Location = new Point(x + w - 96, y - 2);
-        Controls.Add(update);
-        y += 38;
-
-        grid = new DataGridView
-        {
-            Location = new Point(x, y),
-            Size = new Size(w, 300),
-            ReadOnly = true,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false,
-            RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            BackgroundColor = Theme.Surface,
-            GridColor = Theme.Border,
-            BorderStyle = BorderStyle.FixedSingle,
-            CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-            ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-            ColumnHeadersHeight = 28,
-            EnableHeadersVisualStyles = false,
-        };
-        grid.RowTemplate.Height = 26;
-        grid.DefaultCellStyle.BackColor = Theme.Surface;
-        grid.DefaultCellStyle.ForeColor = Theme.Text;
-        grid.DefaultCellStyle.SelectionBackColor = Theme.Hover;
-        grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.Bar;
-        grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.TextDim;
-        grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Theme.Bar;
-        grid.ColumnHeadersDefaultCellStyle.Font = Theme.UiFontBold;
-        AddColumn("conta", "Conta", typeof(string), 20);
-        AddColumn("plataforma", "Plataforma", typeof(string), 15);
-        AddColumn("canal", "Canal", typeof(string), 20);
-        AddColumn("pontos", "Pontos", typeof(long), 17, right: true);
-        AddColumn("hoje", "Hoje", typeof(long), 14, right: true);
-        AddColumn("farmado", "Farmado", typeof(long), 17, right: true);
-        grid.CellDoubleClick += (_, e) =>
-        {
-            if (e.RowIndex < 0 || grid.Rows[e.RowIndex].Tag is not ValueTuple<string, LivePlatform, string> t) return;
-            ChosenChannel = t;
-            DialogResult = DialogResult.OK;
-        };
-        Controls.Add(grid);
-        y += grid.Height + 8;
-
-        total = new Label { Location = new Point(x, y), Size = new Size(w, 20), Font = Theme.UiFontBold };
-        Controls.Add(total); y += 22;
-        status = Hint("", x, y, w);
-        status.Height = 58;
-        Controls.Add(status);
-
-        var close = DialogButton("Fechar", DialogResult.Cancel);
-        close.Location = new Point(ClientSize.Width - 20 - 96, ClientSize.Height - 46);
-        Controls.Add(close);
-        CancelButton = close;
-
-        account.SelectedIndexChanged += (_, _) => { Fill(); _ = UpdateAsync(); };
+        AddChip("Todas as contas");
+        foreach (var a in accounts) AddChip(a.Name);
+        Controls.Add(chips);
+        update = new IconButton(Glyph.Refresh) { Location = new Point(x + w - 28, 16), BackColor = Theme.Bar };
         update.Click += (_, _) => _ = UpdateAsync();
+        Controls.Add(update);
+        int sel = accounts.FindIndex(a => a.Profile == selectedProfile);
+        selected = sel >= 0 ? sel + 1 : 0;
+        // Altura real dos chips (1 ou 2 linhas).
+        chips.Height = chips.GetPreferredSize(new Size(chips.Width, 0)).Height;
+        int y = chips.Bottom + 14;
+
+        int cw = (w - 24) / 3;
+        balanceCard = new MetricCard("Saldo total", Theme.Text) { Bounds = new Rectangle(x, y, cw, 74) };
+        todayCard = new MetricCard("Hoje", Theme.StatusOk) { Bounds = new Rectangle(x + cw + 12, y, cw, 74) };
+        farmedCard = new MetricCard("Farmado", Theme.Accent) { Bounds = new Rectangle(x + 2 * (cw + 12), y, w - 2 * (cw + 12), 74) };
+        Controls.AddRange(new Control[] { balanceCard, todayCard, farmedCard });
+        y += 74 + 14;
+
+        list = new PointsList { Bounds = new Rectangle(x, y, w, ClientSize.Height - y - 58) };
+        list.RowActivated += r => { ChosenChannel = r; DialogResult = DialogResult.OK; };
+        Controls.Add(list);
+
+        footer = new Label
+        {
+            Location = new Point(x, list.Bottom + 10), Size = new Size(w, 36),
+            ForeColor = Theme.TextDim, Font = Theme.SmallFont,
+        };
+        Controls.Add(footer);
+
         Shown += (_, _) => _ = UpdateAsync();
         Fill();
     }
 
-    void AddColumn(string name, string header, Type type, int weight, bool right = false)
+    void AddChip(string text)
     {
-        var c = new DataGridViewTextBoxColumn { Name = name, HeaderText = header, ValueType = type, FillWeight = weight };
-        if (type == typeof(long)) c.DefaultCellStyle.Format = "N0";
-        if (right)
+        int index = chipButtons.Count;
+        var b = new IconButton("", text) { BackColor = Theme.Bar, Margin = new Padding(0, 0, 6, 6) };
+        b.Width = TextRenderer.MeasureText(text, Theme.UiFont).Width + 26;
+        b.ToggledColor = Theme.Accent;
+        b.Click += (_, _) =>
         {
-            c.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
-            c.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
-        }
-        grid.Columns.Add(c);
+            if (selected == index) return;
+            selected = index;
+            Fill();
+            _ = UpdateAsync();
+        };
+        chipButtons.Add(b);
+        chips.Controls.Add(b);
     }
 
-    List<SlotState> Selected() =>
-        account.SelectedIndex <= 0 ? accounts : new List<SlotState> { accounts[account.SelectedIndex - 1] };
+    List<SlotState> Selected() => selected <= 0 ? accounts : new List<SlotState> { accounts[selected - 1] };
 
     async Task UpdateAsync()
     {
-        if (!update.Enabled) return;
+        if (busy) return;
+        busy = true;
         update.Enabled = false;
-        status.Text = "Lendo os saldos na Twitch e na Kick…";
+        footer.Text = "Lendo os saldos na Twitch e na Kick…";
         try { await refresh(Selected().Select(a => a.Profile).ToList()); }
         catch { }
+        busy = false;
         if (IsDisposed) return;
         update.Enabled = true;
         Fill();
@@ -470,38 +437,215 @@ sealed class PointsForm : DarkDialog
 
     void Fill()
     {
-        var sel = Selected();
-        grid.Columns["conta"].Visible = account.SelectedIndex <= 0;
-        grid.Rows.Clear();
+        for (int i = 0; i < chipButtons.Count; i++) chipButtons[i].Toggled = i == selected;
+        bool all = selected <= 0;
+        var rows = new List<PointsList.Row>();
         long sumBalance = 0, sumFarmed = 0, sumToday = 0;
-        DateTime since = DateTime.MaxValue, updated = default;
-        foreach (var a in sel)
-            foreach (var (p, list) in new[] { (LivePlatform.Twitch, state.TwitchChannels), (LivePlatform.Kick, state.KickChannels) })
-                foreach (var ch in list)
+        DateTime updated = default;
+        foreach (var a in Selected())
+            foreach (var (p, chans) in new[] { (LivePlatform.Twitch, state.TwitchChannels), (LivePlatform.Kick, state.KickChannels) })
+                foreach (var ch in chans)
                 {
                     if (!state.Points.TryGetValue(LiveWatcher.PointsKey(a.Profile, p, ch), out var e) ||
                         e.Balance <= 0 || e.Watched == default) continue;
-                    int r = grid.Rows.Add(a.Name, p == LivePlatform.Twitch ? "Twitch" : "Kick", ch, e.Balance, e.Today, e.Farmed);
-                    grid.Rows[r].Tag = (a.Profile, p, ch);
-                    grid.Rows[r].Cells["hoje"].Style.ForeColor = e.Today > 0 ? Theme.StatusOk : Theme.TextDim;
-                    grid.Rows[r].Cells["farmado"].Style.ForeColor = e.Farmed > 0 ? Theme.StatusOk : Theme.TextDim;
-                    sumToday += e.Today;
+                    rows.Add(new PointsList.Row
+                    {
+                        Profile = a.Profile, Account = all ? a.Name : null, Platform = p, Channel = ch,
+                        Balance = e.Balance, Today = e.Today, Farmed = e.Farmed,
+                    });
                     sumBalance += e.Balance;
                     sumFarmed += e.Farmed;
-                    if (e.Since < since) since = e.Since;
+                    sumToday += e.Today;
                     if (e.Updated > updated) updated = e.Updated;
                 }
-        grid.ClearSelection();
-        if (grid.Rows.Count == 0)
+        list.SetRows(rows.OrderByDescending(r => r.Today).ThenByDescending(r => r.Balance).ToList());
+        balanceCard.Value = sumBalance.ToString("N0");
+        todayCard.Value = "+" + sumToday.ToString("N0");
+        farmedCard.Value = "+" + sumFarmed.ToString("N0");
+        if (!busy)
+            footer.Text = rows.Count == 0
+                ? "A conta precisa estar logada na Twitch/Kick e marcada para assistir (botão Lives)."
+                : $"Hoje zera à meia-noite; farmado soma desde a 1ª leitura. Resgates não descontam. " +
+                  $"Última leitura às {updated:HH:mm}. Duplo clique num canal abre ele para resgatar.";
+    }
+}
+
+/// <summary>Cartão de número: rótulo pequeno em cima e o valor grande embaixo.</summary>
+sealed class MetricCard : Control
+{
+    static readonly Font ValueFont = new("Segoe UI Semibold", 17f);
+    readonly string label;
+    readonly Color valueColor;
+    string value = "0";
+
+    public MetricCard(string label, Color valueColor)
+    {
+        this.label = label;
+        this.valueColor = valueColor;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+    }
+
+    public string Value { get => value; set { if (this.value != value) { this.value = value; Invalidate(); } } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Bar);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var path = Theme.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 10))
         {
-            total.Text = "Nenhum ponto farmado ainda";
-            status.Text = "Aparecem os canais que a conta já assistiu pelo app e onde tem pontos. A conta precisa estar " +
-                          "logada na Twitch/Kick (botão Lives → Entrar…) e marcada para assistir.";
+            using (var b = new SolidBrush(Theme.Group)) g.FillPath(b, path);
+            using (var pen = new Pen(Theme.GroupBorder)) g.DrawPath(pen, path);
+        }
+        TextRenderer.DrawText(g, label, Theme.SmallFont, new Rectangle(14, 12, Width - 28, 16), Theme.TextDim,
+            TextFormatFlags.Left | TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, value, ValueFont, new Rectangle(13, 30, Width - 26, 34), valueColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+}
+
+/// <summary>
+/// Lista de canais desenhada à mão: selo da plataforma, canal (e conta), saldo e ganhos. Rolagem pela roda do
+/// mouse com uma barrinha fina (sem a barra de rolagem clara do Windows). Só redesenha quando algo muda.
+/// </summary>
+sealed class PointsList : Control
+{
+    public sealed class Row
+    {
+        public string Profile, Account, Channel;
+        public LivePlatform Platform;
+        public long Balance, Today, Farmed;
+    }
+
+    const int RowH = 58;
+    static readonly Font NameFont = new("Segoe UI Semibold", 10f);
+    static readonly Font BalanceFont = new("Segoe UI Semibold", 11f);
+    static readonly Font BadgeLetter = new("Segoe UI", 10f, FontStyle.Bold);
+    static readonly Color TwitchColor = Color.FromArgb(145, 70, 255);
+    static readonly Color KickColor = Color.FromArgb(83, 252, 24);
+
+    List<Row> rows = new();
+    int scroll, hover = -1;
+
+    public event Action<(string, LivePlatform, string)> RowActivated;
+
+    public PointsList()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
+                 ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.StandardDoubleClick, true);
+        Cursor = Cursors.Hand;
+    }
+
+    public void SetRows(List<Row> r)
+    {
+        rows = r;
+        scroll = Math.Clamp(scroll, 0, MaxScroll);
+        hover = -1;
+        Invalidate();
+    }
+
+    int MaxScroll => Math.Max(0, rows.Count * RowH - Height);
+
+    int RowAt(Point p)
+    {
+        int i = (p.Y + scroll) / RowH;
+        return p.Y >= 0 && i >= 0 && i < rows.Count ? i : -1;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { Focus(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int h = RowAt(e.Location);
+        if (h != hover) { hover = h; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        int s = Math.Clamp(scroll - Math.Sign(e.Delta) * RowH, 0, MaxScroll);
+        if (s != scroll) { scroll = s; hover = RowAt(e.Location); Invalidate(); }
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        int i = RowAt(e.Location);
+        if (i >= 0) RowActivated?.Invoke((rows[i].Profile, rows[i].Platform, rows[i].Channel));
+        base.OnMouseDoubleClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Bar);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var frame = Theme.RoundRect(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 10))
+        {
+            using (var b = new SolidBrush(Theme.Group)) g.FillPath(b, frame);
+            using (var pen = new Pen(Theme.GroupBorder)) g.DrawPath(pen, frame);
+        }
+        if (rows.Count == 0)
+        {
+            TextRenderer.DrawText(g, "Nenhum ponto farmado ainda", Theme.UiFontBold,
+                new Rectangle(0, Height / 2 - 22, Width, 20), Theme.Text, TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, "Os canais aparecem aqui quando a conta assiste e junta pontos.", Theme.SmallFont,
+                new Rectangle(0, Height / 2, Width, 18), Theme.TextDim, TextFormatFlags.HorizontalCenter);
             return;
         }
-        total.Text = $"Total: {sumBalance:N0} pontos  ·  hoje: +{sumToday:N0}  ·  farmado: +{sumFarmed:N0}";
-        status.Text = $"Hoje = o que entrou desde a meia-noite. Farmado = o que entrou desde {since:dd/MM HH:mm}. " +
-                      "Resgates não descontam. Os saldos são lidos " +
-                      $"só dos canais assistidos hoje; última leitura às {updated:HH:mm}. Duplo clique abre o canal para resgatar.";
+
+        g.SetClip(new Rectangle(1, 1, Width - 2, Height - 2));
+        int first = scroll / RowH, right = Width - 18;
+        for (int i = first; i < rows.Count; i++)
+        {
+            int top = i * RowH - scroll;
+            if (top > Height) break;
+            var r = rows[i];
+            if (i == hover)
+                using (var path = Theme.RoundRect(new RectangleF(5, top + 3, Width - 10, RowH - 6), 8))
+                using (var b = new SolidBrush(Theme.Hover))
+                    g.FillPath(b, path);
+            else if (i > first)
+                using (var pen = new Pen(Theme.Border))
+                    g.DrawLine(pen, 16, top, Width - 16, top);
+
+            // Selo da plataforma.
+            bool tw = r.Platform == LivePlatform.Twitch;
+            var badge = new RectangleF(16, top + (RowH - 32) / 2f, 32, 32);
+            using (var path = Theme.RoundRect(badge, 8))
+            using (var b = new SolidBrush(tw ? TwitchColor : KickColor))
+                g.FillPath(b, path);
+            TextRenderer.DrawText(g, tw ? "T" : "K", BadgeLetter, Rectangle.Round(badge), tw ? Color.White : Color.FromArgb(10, 30, 5),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            // Canal e, embaixo, plataforma (e conta, em "Todas as contas").
+            int tx = 60, mid = top + RowH / 2;
+            TextRenderer.DrawText(g, r.Channel, NameFont, new Rectangle(tx, mid - 20, right - tx - 170, 20), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.Bottom | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            var sub = (tw ? "Twitch" : "Kick") + (r.Account != null ? "  ·  " + r.Account : "");
+            TextRenderer.DrawText(g, sub, Theme.SmallFont, new Rectangle(tx, mid + 2, right - tx - 170, 16), Theme.TextDim,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+            // Saldo e ganhos à direita.
+            TextRenderer.DrawText(g, r.Balance.ToString("N0") + " pts", BalanceFont, new Rectangle(right - 170, mid - 21, 170, 20), Theme.Text,
+                TextFormatFlags.Right | TextFormatFlags.Bottom | TextFormatFlags.NoPadding);
+            var gain = $"hoje +{r.Today:N0}  ·  total +{r.Farmed:N0}";
+            TextRenderer.DrawText(g, gain, Theme.SmallFont, new Rectangle(right - 220, mid + 2, 220, 16),
+                r.Today > 0 ? Theme.StatusOk : Theme.TextDim,
+                TextFormatFlags.Right | TextFormatFlags.Top | TextFormatFlags.NoPadding);
+        }
+        g.ResetClip();
+
+        // Barrinha de rolagem fina.
+        if (MaxScroll > 0)
+        {
+            float h = Math.Max(24, Height * (float)Height / (rows.Count * RowH));
+            float y = (Height - h) * scroll / MaxScroll;
+            using var path = Theme.RoundRect(new RectangleF(Width - 7, y + 3, 3, h - 6), 1.5f);
+            using var b = new SolidBrush(Theme.Pressed);
+            g.FillPath(b, path);
+        }
     }
 }

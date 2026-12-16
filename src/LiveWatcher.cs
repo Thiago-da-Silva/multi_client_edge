@@ -444,6 +444,31 @@ sealed class LiveWatcher : IDisposable
         ProcessMonitor.Event($"pontos: {profile} {p}:{ch} saldo={balance} farmado={entry.Farmed}");
     }
 
+    /// <summary>
+    /// Conta apagada: fecha as lives dela, esquece pontos e login e apaga o perfil dela no navegador das lives
+    /// (onde ficam os logins da Twitch e da Kick).
+    /// </summary>
+    public async Task ForgetAccountAsync(string profile)
+    {
+        foreach (var l in Lives.Where(l => l.Profile == profile).ToList()) Close(l);
+        ForgetLogin(profile);
+        foreach (var k in state.Points.Keys.Where(k => k.StartsWith(profile + "|")).ToList()) state.Points.Remove(k);
+        Changed?.Invoke();
+        if (env == null && !Directory.Exists(Path.Combine(LiveDataDir, "EBWebView", "WV2Profile_" + profile))) return;
+        try
+        {
+            var e = await GetEnvAsync();
+            var co = e.CreateCoreWebView2ControllerOptions();
+            co.ProfileName = profile;
+            var ctl = await e.CreateCoreWebView2ControllerAsync(owner.Handle, co);
+            ctl.IsVisible = false;
+            try { ctl.CoreWebView2.Profile.Delete(); } // o motor apaga a pasta do perfil
+            finally { try { ctl.Close(); } catch { } }
+            ProcessMonitor.Event($"lives: perfil apagado {profile}");
+        }
+        catch { }
+    }
+
     // ---------- Login de cada conta ----------
     // Twitch: o cookie "auth-token". Kick: o token de sessão (formato "123456|abc…", que ela guarda num cookie).
     // Vale o login feito no navegador das lives OU no do jogo (ele é copiado quando a primeira live abre).

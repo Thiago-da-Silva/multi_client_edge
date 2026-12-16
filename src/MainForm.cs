@@ -48,6 +48,7 @@ public class MainForm : Form
     readonly Panel bar, content, centerHost;
     readonly FlowLayoutPanel tabsFlow, rightFlow;
     readonly TextBox address;
+    readonly AddressPill addressPill;
     readonly Label infoLabel;
     readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton, livesButton;
     LiveWatcher lives;
@@ -75,23 +76,24 @@ public class MainForm : Form
         RestoreWindow();
 
         // ---- Barra superior ----
-        bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Bar, Padding = new Padding(6, 4, 6, 2) };
+        bar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Bar, Padding = new Padding(8, 6, 8, 6) };
         tabsFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = Padding.Empty };
-        var right = rightFlow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = new Padding(0, 1, 0, 0) };
+        var right = rightFlow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Bar, Padding = Padding.Empty };
 
         // Botão + logo depois das abas: conta nova ou reabrir uma fechada.
-        addButton = new IconButton(Glyph.Add) { Margin = new Padding(4, 2, 0, 0) };
+        addButton = new IconButton(Glyph.Add) { Margin = new Padding(2, 3, 0, 0) };
         addButton.Click += (_, _) => ShowAddMenu();
 
         // Centro: barra de endereço (opcional) ou o título da conta ativa.
-        centerHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 5, 12, 0), BackColor = Theme.Bar };
-        address = new TextBox
+        centerHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Bar };
+        addressPill = new AddressPill { Visible = false };
+        address = addressPill.Box;
+        // Pílula com no máximo 520 px, centralizada no espaço entre as abas e os botões.
+        centerHost.Resize += (_, _) =>
         {
-            Dock = DockStyle.Top,
-            BackColor = Theme.Surface,
-            ForeColor = Theme.Text,
-            BorderStyle = BorderStyle.FixedSingle,
-            Visible = false,
+            int w = Math.Min(AddressPill.MaxWidth, centerHost.ClientSize.Width - 24);
+            addressPill.SetBounds((centerHost.ClientSize.Width - w) / 2, (centerHost.ClientSize.Height - addressPill.Height) / 2,
+                Math.Max(40, w), addressPill.Height);
         };
         address.KeyDown += (_, e) =>
         {
@@ -115,10 +117,9 @@ public class MainForm : Form
             Font = Theme.SmallFont,
             TextAlign = ContentAlignment.MiddleCenter,
             AutoEllipsis = true,
-            Padding = new Padding(0, 0, 0, 4),
         };
         centerHost.Controls.Add(infoLabel);
-        centerHost.Controls.Add(address);
+        centerHost.Controls.Add(addressPill);
 
         var zoomOut = Button(Glyph.ZoomOut, "Diminuir zoom (Ctrl + -)", () => ChangeZoom(-0.1));
         zoomButton = new IconButton("", "100%") { Width = 46 };
@@ -130,27 +131,25 @@ public class MainForm : Form
         var reload = Button(Glyph.Refresh, "Recarregar esta conta (F5)", () => { Active.Core?.Reload(); FocusActive(); });
         var reloadAll = Button(Glyph.RefreshAll, "Recarregar todas as contas (Ctrl+Shift+R)", ReloadAll);
         var home = Button(Glyph.Home, "Ir para a página inicial", () => { Navigate(Active, state.HomeUrl); FocusActive(); });
-        gridButton = new IconButton(Glyph.Grid, "Grade") { Width = 84 };
+        gridButton = new IconButton(Glyph.Grid);
         gridButton.Click += (_, _) => ToggleGrid();
         tips.SetToolTip(gridButton, "Alternar entre abas e grade (Ctrl+G)");
         keepActiveButton = Button(Glyph.Bolt, "", ToggleKeepActive);
-        var extButton = new IconButton("", "Extensões");
+        var extButton = new IconButton(Glyph.Puzzle);
         extButton.Click += (_, _) => ShowExtensionsMenu(extButton);
         tips.SetToolTip(extButton, "Páginas das extensões instaladas (ex.: Cockpit), com o login da conta ativa");
-        livesButton = new IconButton("", "Lives");
+        livesButton = new IconButton(Glyph.Video, "Lives");
         livesButton.Click += (_, _) => ShowLivesMenu(livesButton);
         tips.SetToolTip(livesButton, "Assistir lives da Twitch e da Kick para juntar pontos do canal");
         var settings = Button(Glyph.Settings, "Configurações (Ctrl+,)", OpenSettings);
         var help = Button(Glyph.Help, "Atalhos (F1)", ShowShortcuts);
 
-        // Grupos com um respiro entre eles.
-        reload.Margin = new Padding(14, 0, 1, 0);
-        gridButton.Margin = new Padding(14, 0, 1, 0);
+        // Botões em grupos: zoom e som da conta · recarregar e início · modo e ferramentas.
         right.Controls.AddRange(new Control[]
         {
-            zoomOut, zoomButton, zoomIn, muteButton,
-            reload, reloadAll, home,
-            gridButton, keepActiveButton, livesButton, extButton, settings, help,
+            new ToolGroup(zoomOut, zoomButton, zoomIn, muteButton),
+            new ToolGroup(reload, reloadAll, home),
+            new ToolGroup(gridButton, keepActiveButton, livesButton, extButton, settings, help),
         });
 
         // Ordem importa no WinForms: o último adicionado é encaixado primeiro.
@@ -158,8 +157,10 @@ public class MainForm : Form
         bar.Controls.Add(right);
         bar.Controls.Add(tabsFlow);
 
-        // Janela estreita: as abas encolhem para não ficarem embaixo dos botões.
+        // Janela estreita: as abas encolhem para não ficarem embaixo dos botões
+        // (também quando os botões mudam de largura, ex.: "Lives" -> "4 lives").
         bar.Resize += (_, _) => ResizeTabs();
+        rightFlow.SizeChanged += (_, _) => ResizeTabs();
 
         // ---- Área das contas ----
         content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Content };
@@ -364,6 +365,15 @@ public class MainForm : Form
             var c = closed;
             m.Items.Add("    " + c.Name, null, (_, _) => AddSlot(c));
         }
+        // Apagar de vez uma conta fechada (login e dados), para a lista não crescer sem fim.
+        m.Items.Add(new ToolStripSeparator());
+        var forget = new ToolStripMenuItem("Apagar conta fechada");
+        foreach (var closed in state.ClosedSlots)
+        {
+            var c = closed;
+            forget.DropDownItems.Add(c.Name + "…", null, (_, _) => DeleteClosedAccount(c));
+        }
+        m.Items.Add(forget);
         m.Closed += (_, _) => BeginInvoke(m.Dispose);
         m.Show(addButton, new Point(0, addButton.Height));
     }
@@ -383,7 +393,8 @@ public class MainForm : Form
         if (ss.WatchLives) lives?.CheckNow();
     }
 
-    void CloseSlot(Slot slot)
+    /// <param name="forget">Apaga também o login e os dados da conta (não vai para as fechadas).</param>
+    async void CloseSlot(Slot slot, bool forget = false)
     {
         if (slot.Closed) return;
         if (slots.Count == 1)
@@ -392,9 +403,12 @@ public class MainForm : Form
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        if (MessageBox.Show(this,
-                $"Fechar a conta \"{slot.S.Name}\"?\n\nO login dela fica guardado: dá para reabrir pelo botão +.",
-                "Fechar conta", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+        if (MessageBox.Show(this, forget
+                    ? $"Fechar a conta \"{slot.S.Name}\" e apagar o login?\n\nO login do jogo, da Twitch e da Kick, os dados " +
+                      "das extensões e os pontos desta conta são apagados. Não dá para desfazer."
+                    : $"Fechar a conta \"{slot.S.Name}\"?\n\nO login dela fica guardado: dá para reabrir pelo botão +.",
+                forget ? "Fechar e apagar o login" : "Fechar conta", MessageBoxButtons.OKCancel,
+                forget ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.OK)
             return;
 
         var wasActive = slot == Active;
@@ -404,9 +418,12 @@ public class MainForm : Form
         slot.RetryTimer?.Dispose();
         if (balloonSlot == slot) balloonSlot = null;
 
-        // Guarda a URL atual e move para as fechadas (a mais recente primeiro).
+        // Guarda a URL atual e move para as fechadas (a mais recente primeiro) — ou apaga tudo dela.
         state.Slots.Remove(slot.S);
-        state.ClosedSlots.Insert(0, slot.S);
+        if (forget)
+            try { slot.Core?.Profile.Delete(); } catch { } // o motor fecha o navegador dela e apaga a pasta do perfil
+        else
+            state.ClosedSlots.Insert(0, slot.S);
         slots.Remove(slot);
         for (int i = 0; i < slots.Count; i++) slots[i].Index = i;
 
@@ -424,7 +441,33 @@ public class MainForm : Form
         UpdateTitle();
         SetActive(state.ActiveSlot);
         SaveNow();
-        if (slot.S.WatchLives) lives?.CheckNow(); // as lives desta conta fecham junto
+        if (forget && lives != null) { await lives.ForgetAccountAsync(slot.S.Profile); SaveNow(); }
+        else if (slot.S.WatchLives) lives?.CheckNow(); // as lives desta conta fecham junto
+    }
+
+    /// <summary>Apaga de vez uma conta fechada: login e dados no disco, pontos e logins das lives.</summary>
+    async void DeleteClosedAccount(SlotState c)
+    {
+        if (env == null) return;
+        if (MessageBox.Show(this,
+                $"Apagar a conta fechada \"{c.Name}\"?\n\nO login do jogo, da Twitch e da Kick, os dados das extensões " +
+                "e os pontos desta conta são apagados. Não dá para desfazer.",
+                "Apagar conta", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+            return;
+        state.ClosedSlots.Remove(c);
+        SaveNow();
+        try
+        {
+            var co = env.CreateCoreWebView2ControllerOptions();
+            co.ProfileName = c.Profile;
+            var ctl = await env.CreateCoreWebView2ControllerAsync(Handle, co);
+            ctl.IsVisible = false;
+            try { ctl.CoreWebView2.Profile.Delete(); }
+            finally { try { ctl.Close(); } catch { } }
+        }
+        catch { }
+        if (lives != null) { await lives.ForgetAccountAsync(c.Profile); SaveNow(); }
+        ResizeTabs();
     }
 
     /// <summary>As abas encolhem (entre 64 e 150 px) para caberem ao lado dos botões.</summary>
@@ -568,12 +611,36 @@ public class MainForm : Form
 
     // ================= Lives (pontos do canal na Twitch / Kick) =================
 
+    /// <summary>
+    /// Menu Lives, enxuto: o que esta conta está assistindo (clique abre o canal para resgatar), ligar/desligar,
+    /// login, pontos e configuração. Assistir/parar em todas aparece só quando faz sentido.
+    /// </summary>
     void ShowLivesMenu(Control anchor)
     {
         var m = DarkMenuRenderer.NewMenu();
+        m.ShowItemToolTips = true;
         var slot = Active;
-        m.Items.Add(new ToolStripMenuItem($"Conta: {slot.S.Name}") { Enabled = false });
-        var watch = new ToolStripMenuItem("Assistir lives nesta conta") { Checked = slot.S.WatchLives };
+        var mine = lives?.LivesOf(slot.S.Profile) ?? new();
+        var login = lives?.LoginOf(slot.S.Profile);
+
+        m.Items.Add(new ToolStripMenuItem(slot.S.Name) { Enabled = false, Font = Theme.UiFontBold });
+        string idle = !slot.S.WatchLives ? "Não está assistindo lives"
+            : login is { Twitch: false, Kick: false } ? "Sem login na Twitch nem na Kick"
+            : mine.Count > 0 ? null
+            : lives?.LastCheck == default ? "Procurando lives ao vivo…" : "Nenhum canal da lista ao vivo agora";
+        if (idle != null) m.Items.Add(new ToolStripMenuItem(idle) { Enabled = false });
+        foreach (var l in mine.OrderBy(l => l.Platform))
+        {
+            var live = l;
+            var text = $"{(live.Playing ? "●" : "○")}  {(live.Platform == LivePlatform.Twitch ? "Twitch" : "Kick")} · {live.Channel}";
+            if (live.Balance.Length > 0) text += $"   {live.Balance} pts";
+            else if (!live.Playing) text += "   carregando";
+            var item = m.Items.Add(text, null, (_, _) => OpenChannel(slot, live.Platform, live.Channel));
+            item.ToolTipText = "Abrir o canal para resgatar";
+        }
+
+        m.Items.Add(new ToolStripSeparator());
+        var watch = new ToolStripMenuItem("Assistir nesta conta") { Checked = slot.S.WatchLives };
         watch.Click += (_, _) =>
         {
             slot.S.WatchLives = !slot.S.WatchLives;
@@ -583,70 +650,23 @@ public class MainForm : Form
             UpdateLivesButton();
         };
         m.Items.Add(watch);
-        m.Items.Add("Entrar na Twitch nesta conta…", null,
-            (_, _) => OpenLivePage(slot, $"Twitch — {slot.S.Name}", "https://www.twitch.tv/login"));
-        m.Items.Add("Entrar na Kick nesta conta…", null,
-            (_, _) => OpenLivePage(slot, $"Kick — {slot.S.Name}", "https://kick.com/"));
-
-        // Todas as contas de uma vez.
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Assistir em todas as contas logadas", null, (_, _) => WatchAllLogged());
-        var stopAll = m.Items.Add("Parar de assistir em todas as contas", null, (_, _) => StopAllLives());
-        stopAll.Enabled = slots.Any(s => s.S.WatchLives);
-
-        // O que esta conta está assistindo agora (clique abre o canal para resgatar o bônus).
-        m.Items.Add(new ToolStripSeparator());
-        var mine = lives?.LivesOf(slot.S.Profile) ?? new();
-        var login = lives?.LoginOf(slot.S.Profile);
-        if (!slot.S.WatchLives)
-            m.Items.Add(new ToolStripMenuItem("Esta conta não está assistindo lives") { Enabled = false });
-        else if (login is { Twitch: false, Kick: false })
-            m.Items.Add(new ToolStripMenuItem("Sem login na Twitch nem na Kick nesta conta") { Enabled = false });
-        else if (mine.Count == 0)
-            m.Items.Add(new ToolStripMenuItem(lives?.LastCheck == default
-                ? "Procurando lives ao vivo…"
-                : "Nenhum canal da lista ao vivo agora") { Enabled = false });
-        foreach (var l in mine.OrderBy(l => l.Platform))
-        {
-            var live = l;
-            var text = $"{(live.Platform == LivePlatform.Twitch ? "Twitch" : "Kick")}: {live.Channel}";
-            text += live.Playing ? "  ● assistindo" : "  ○ carregando";
-            if (live.Playing && live.Height > 0) text += $" {live.Height}p";
-            if (live.Balance.Length > 0) text += $"  —  {live.Balance} pontos";
-            if (live.Bonus > 0) text += $"  (+{live.Bonus} baú)";
-            m.Items.Add(text, null, (_, _) => OpenChannel(slot, live.Platform, live.Channel));
-        }
-        if (slot.S.WatchLives && login is { } lg && lg.Twitch != lg.Kick)
-            m.Items.Add(new ToolStripMenuItem(lg.Twitch ? "Kick: sem login nesta conta" : "Twitch: sem login nesta conta") { Enabled = false });
-
-        // Abrir qualquer canal da lista (para resgatar pontos que já juntou).
-        var open = new ToolStripMenuItem("Abrir canal para resgatar");
-        foreach (var (p, list) in new[] { (LivePlatform.Twitch, state.TwitchChannels), (LivePlatform.Kick, state.KickChannels) })
-            foreach (var ch in list)
-            {
-                var plat = p; var c = ch;
-                var on = lives?.IsLive(p, ch);
-                var mark = on == true ? "●" : on == false ? "○" : "?";
-                open.DropDownItems.Add($"{mark}  {(p == LivePlatform.Twitch ? "Twitch" : "Kick")}: {ch}", null,
-                    (_, _) => OpenChannel(slot, plat, c));
-            }
-        if (open.DropDownItems.Count == 0) open.Enabled = false;
-        else
-        {
-            open.DropDown.Renderer = new DarkMenuRenderer();
-            open.DropDown.BackColor = Theme.Surface;
-            open.DropDown.ForeColor = Theme.Text;
-        }
-        m.Items.Add(open);
+        var account = new ToolStripMenuItem("Login desta conta");
+        account.DropDownItems.Add(new ToolStripMenuItem("Twitch…", null,
+            (_, _) => OpenLivePage(slot, $"Twitch — {slot.S.Name}", "https://www.twitch.tv/login")) { Checked = login?.Twitch == true });
+        account.DropDownItems.Add(new ToolStripMenuItem("Kick…", null,
+            (_, _) => OpenLivePage(slot, $"Kick — {slot.S.Name}", "https://kick.com/")) { Checked = login?.Kick == true });
+        m.Items.Add(account);
 
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Pontos por conta…", null, (_, _) => OpenPointsWindow());
         m.Items.Add("Canais e contas…", null, (_, _) => OpenLivesDialog());
-        m.Items.Add("Checar agora", null, (_, _) => lives?.CheckNow());
-        if (lives?.LastCheck is { } t && t != default)
-            m.Items.Add(new ToolStripMenuItem($"{LivesSummary()} · checado às {t:HH:mm}") { Enabled = false });
+        if (slots.Any(s => !s.S.WatchLives))
+            m.Items.Add("Assistir em todas as contas logadas", null, (_, _) => WatchAllLogged());
+        if (slots.Any(s => s.S.WatchLives))
+            m.Items.Add("Parar em todas as contas", null, (_, _) => StopAllLives());
+
         m.Closed += (_, _) => BeginInvoke(m.Dispose);
-        m.Show(anchor, new Point(0, anchor.Height));
+        m.Show(anchor, new Point(0, anchor.Height + 4));
     }
 
     void OpenChannel(Slot s, LivePlatform p, string ch) =>
@@ -763,6 +783,7 @@ public class MainForm : Form
         if (IsDisposed) return;
         int n = lives?.Lives.Count ?? 0;
         livesButton.Toggled = n > 0;
+        livesButton.Text = n == 0 ? "Lives" : $"{n} live{(n > 1 ? "s" : "")}";
         int marked = slots.Count(s => s.S.WatchLives);
         tips.SetToolTip(livesButton, marked == 0
             ? "Assistir lives da Twitch e da Kick para juntar pontos do canal (nenhuma conta marcada)"
@@ -1277,7 +1298,7 @@ public class MainForm : Form
     void UpdateAddressBar()
     {
         addressShown = !state.HideAddressBar || addressTemporary;
-        address.Visible = addressShown;
+        addressPill.Visible = addressShown;
         infoLabel.Visible = !addressShown;
         if (addressShown && !address.Focused) address.Text = Active.View.Source?.ToString() ?? Active.S.Url;
         UpdateInfo();
@@ -1485,7 +1506,7 @@ public class MainForm : Form
     void UpdateToolbar()
     {
         gridButton.GlyphText = state.GridMode ? Glyph.Single : Glyph.Grid;
-        gridButton.Text = state.GridMode ? "Abas" : "Grade";
+        tips.SetToolTip(gridButton, state.GridMode ? "Voltar para as abas (Ctrl+G)" : "Ver todas as contas em grade (Ctrl+G)");
         zoomButton.Text = $"{CurrentZoom(Active) * 100:0}%";
         muteButton.GlyphText = Active.S.Muted ? Glyph.Mute : Glyph.Volume;
         muteButton.Toggled = Active.S.Muted;
@@ -1509,6 +1530,7 @@ public class MainForm : Form
         m.Items.Add("Ir para a página inicial", null, (_, _) => Navigate(s, state.HomeUrl));
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Fechar conta…", null, (_, _) => CloseSlot(s));
+        m.Items.Add("Fechar e apagar o login…", null, (_, _) => CloseSlot(s, forget: true));
         mute.Click += (_, _) => ToggleMute(s);
         m.Opening += (_, _) => mute.Checked = s.S.Muted;
         return m;
