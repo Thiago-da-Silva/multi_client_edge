@@ -10,11 +10,12 @@ Ele usa o **Microsoft Edge WebView2**, o mesmo motor do Edge, já instalado no W
 - **Abrir e fechar contas na hora.** O botão **+** (ou `Ctrl+T`) abre uma conta nova ou reabre uma fechada. Para fechar, use o botão direito na aba, `Ctrl+W` ou o botão do meio do mouse. O login da conta fechada fica guardado. Para não acumular contas, **Fechar e apagar o login** (botão direito na aba) e **Apagar conta fechada** (botão +) apagam de vez o login e os dados da conta.
 - **Abas ou grade**, alternando com o botão ou com `Ctrl+G`. A grade se ajusta à quantidade de contas (2x2, 3x2, 4x2).
 - **Extensões do Chrome/Edge.** O app carrega as extensões que estiverem em `data\extensions\` em todas as contas (veja abaixo). O botão **Extensões** abre as páginas delas (ex.: painel/opções) com o login da conta ativa.
+- **Sniper do mercado.** Compra itens do mercado do PokeIdle quando aparecem no preço que você definir, com várias contas ao mesmo tempo. Há um histórico de cada anúncio e um aviso do Windows (veja abaixo).
 - **Lives da Twitch e da Kick (pontos do canal).** Cada conta pode assistir os canais da sua lista escondido, para juntar os pontos que o PokeIdle troca por bônus. Uma janela mostra quanto cada conta farmou (veja abaixo).
 - **Memória.** Ao reabrir, cada conta continua logada e na página onde estava. Aba ativa, modo, tamanho e posição da janela também são restaurados.
 - **Leve de verdade.** Contas fora da tela ficam ocultas: não desenham nada, mas o jogo continua rodando. Num teste com 4 contas, o uso de CPU caiu de ~45% para ~4,5% do PC.
 - **Limite de FPS** para a conta ativa (padrão 30) e para as outras (padrão 10). Ele vale para o loop de desenho do jogo e para as animações CSS decorativas em loop, e se ajusta no ⚙.
-- **Economia máxima (⚙).** Deixa o motor frear os timers das contas escondidas, como o Edge faz com abas em 2º plano.
+- **Economia máxima (⚙).** Deixa o motor frear os timers das contas escondidas, como o Edge faz com abas em 2º plano. Os timers curtos das **extensões** continuam pontuais: o app conta o tempo e avisa a página, então extensões que agem na hora exata não chegam atrasadas.
 - **⚡ Todas desenhando.** Opcional: as contas fora da tela continuam desenhando. Gasta bem mais CPU.
 - **🔴 Selo de notificação.** Quando uma conta toca um som e você não está olhando para ela, aparece um selo vermelho com a quantidade de sons na aba. O total também aparece no título da janela, e funciona mesmo com a conta no mudo.
 - **Status de cada conta.** Uma bolinha na aba mostra se a conta está online, carregando, sem conexão ou com erro. Se a página falhar ou cair, ela recarrega sozinha após 5s, 15s, 30s e depois a cada 60s.
@@ -80,6 +81,19 @@ Para gastar o mínimo, cada live roda **escondida, sem som, sem chat e em 160p**
 
 **Pontos por conta…** abre uma janela com cartões de totais e a lista de canais: o saldo de cada conta nos canais que ela assistiu, quanto entrou **hoje** (zera à meia-noite) e o total **farmado**. Resgates não descontam. Os saldos são lidos direto da Twitch e da Kick, a cada 10 minutos, e só dos canais assistidos no dia.
 
+## Sniper do mercado
+
+O botão **Sniper** abre o painel do sniper:
+
+1. **Adicionar itens**: escolha os itens (com foto e busca) e, para cada um, o **teto em coins e em gemas** e a quantidade a comprar. A quantidade pode ser **sem limite**. **Remover** mostra a lista toda marcada: desmarque o que quer tirar.
+2. **Contas que compram**: as contas marcadas tentam comprar. Só **uma conta olha o mercado** (a cada 2, 3, 5 ou 10 s). Quando ela acha um anúncio no teto, avisa as outras, que disparam o pedido no instante em que o anúncio libera. Assim o mercado não é consultado 4x mais do que o necessário. Se essa conta fechar, outra assume.
+3. **Dividir anúncios** faz cada anúncio ir para uma conta só, em vez de todas tentarem o mesmo.
+4. **Avisar no Windows** mostra um balão quando um anúncio no seu teto aparece (uma vez por anúncio). Clicar no balão abre o histórico.
+
+O painel tem duas páginas, **Itens** e **Histórico**, com cartões no topo: compras do dia, sorteios perdidos, anúncios que já tinham saído, acerto por anúncio (comprados ÷ comprados + sorteios perdidos) e coins/gemas gastos. Os números contam **anúncios**, não tentativas: "1 (4)" quer dizer 1 anúncio e 4 tentativas.
+
+O histórico mostra uma linha por anúncio com o resultado de cada conta. Quando há sorteio da liberação, ele mostra **quantos jogadores pediram**, quantas eram contas suas e **quem levou**. O histórico fica em `data\sniper-historico.json`.
+
 ## Diagnóstico de desempenho
 
 Para descobrir o que cada conta está gastando, abra o app com `--diagnostico` e rode o medidor. Ele precisa do [Node.js](https://nodejs.org) 22 ou mais recente.
@@ -99,5 +113,6 @@ Tudo fica na pasta `data\`, ao lado do `.exe`:
 - `data\WebView2\`: perfis das contas (`conta1`, `conta2`…), com os logins
 - `data\Lives\`: navegador das lives, com os logins da Twitch e da Kick de cada conta
 - `data\extensions\`: extensões instaladas
+- `data\sniper-historico.json` e `data\sniper-icones\`: histórico e fotos dos itens do sniper
 
 Para fazer backup das contas, copie a pasta `data`. **Não compartilhe essa pasta**: ela contém as sessões logadas.

@@ -95,6 +95,8 @@ static class Glyph
     public const string Puzzle = "\uEA86";
     public const string Video = "\uE714";
     public const string Delete = "\uE74D";
+    public const string Shop = "\uE719";
+    public const string Search = "\uE721";
 }
 
 /// <summary>Chamadas do Windows: barra de título escura e piscar o ícone na barra de tarefas.</summary>

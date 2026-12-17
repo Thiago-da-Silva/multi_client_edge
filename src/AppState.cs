@@ -38,6 +38,57 @@ public class PointsEntry
 }
 
 /// <summary>Tudo que o app lembra entre execuções. Salvo em data\state.json ao lado do .exe.</summary>
+/// <summary>Uma regra do sniper: compra o item quando o preço estiver no teto (coins e/ou gemas).</summary>
+public class SniperRule
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public int ItemId { get; set; }
+    public string Nome { get; set; } = "";
+    /// <summary>Preço máximo por unidade em coins (0 = não compra em coins).</summary>
+    public long TetoGold { get; set; }
+    /// <summary>Preço máximo por unidade em gemas (0 = não compra em gemas).</summary>
+    public long TetoGemas { get; set; }
+    /// <summary>Quantas unidades comprar no total (0 = sem limite, compra sempre).</summary>
+    public long Quantidade { get; set; }
+    /// <summary>Quantas já foram compradas por esta regra (somando todas as contas).</summary>
+    public long Comprados { get; set; }
+    public bool Ativa { get; set; } = true;
+    /// <summary>Contas que compram este item (vazio = todas as contas que compram).</summary>
+    public List<string> Contas { get; set; } = new();
+}
+
+public class SniperConfig
+{
+    public bool Ativo { get; set; }
+    /// <summary>Perfis das contas que compram.</summary>
+    public List<string> Contas { get; set; } = new();
+    /// <summary>Cada anúncio fica com uma conta só (desligado: todas as contas tentam o mesmo anúncio).</summary>
+    public bool Dividir { get; set; }
+    /// <summary>Pedido de compra: "com" (sorteioUi, igual ao jogo), "sem" ou "ambos" (os dois juntos, para comparar).</summary>
+    public string Tag { get; set; } = "ambos";
+    /// <summary>De quanto em quanto tempo olhar o mercado (ms).</summary>
+    public int VarreduraMs { get; set; } = 3000;
+    /// <summary>Aviso do Windows quando aparece um anúncio dentro do teto (uma vez por anúncio).</summary>
+    public bool Notificar { get; set; } = true;
+    public List<SniperRule> Regras { get; set; } = new();
+    /// <summary>Itens que o mercado aceita (id -> nome), aprendidos do jogo.</summary>
+    public Dictionary<int, string> Catalogo { get; set; } = new();
+    /// <summary>Arquivo da foto de cada item no site do jogo (id -> ex.: "earth_stone.gif").</summary>
+    public Dictionary<int, string> Icones { get; set; } = new();
+
+    public void Normalize()
+    {
+        Contas ??= new();
+        Regras ??= new();
+        Catalogo ??= new();
+        Icones ??= new();
+        Regras.RemoveAll(r => r == null || r.ItemId <= 0);
+        foreach (var r in Regras) r.Contas ??= new();
+        if (Tag is not ("com" or "sem" or "ambos")) Tag = "ambos";
+        VarreduraMs = Math.Clamp(VarreduraMs, 1500, 30000);
+    }
+}
+
 public class AppState
 {
     public const int MaxSlots = 8;
@@ -87,6 +138,9 @@ public class AppState
     public int WinW { get; set; }
     public int WinH { get; set; }
     public bool Maximized { get; set; }
+
+    /// <summary>Sniper do mercado: regras, contas que compram e catálogo de itens visto no jogo.</summary>
+    public SniperConfig Sniper { get; set; } = new();
 
     /// <summary>Contas abertas, na ordem das abas.</summary>
     public List<SlotState> Slots { get; set; } = new();
@@ -148,6 +202,8 @@ public class AppState
         KickChannels = CleanChannels(KickChannels);
         LivesPerPlatform = Math.Clamp(LivesPerPlatform, 1, LiveWatcher.MaxPerPlatform);
         Points ??= new();
+        Sniper ??= new();
+        Sniper.Normalize();
         foreach (var k in Points.Where(p => p.Value == null || p.Value.Watched == default).Select(p => p.Key).ToList())
             Points.Remove(k); // canal nunca assistido (lido por engano numa versão anterior)
     }

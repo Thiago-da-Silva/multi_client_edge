@@ -50,8 +50,10 @@ public class MainForm : Form
     readonly TextBox address;
     readonly AddressPill addressPill;
     readonly Label infoLabel;
-    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton, livesButton;
+    readonly IconButton gridButton, muteButton, keepActiveButton, zoomButton, addButton, livesButton, sniperButton;
     LiveWatcher lives;
+    readonly Sniper sniper;
+    SniperForm sniperForm;
     List<string> extensions = new();
     readonly ToolTip tips = DarkTips.Create();
     readonly System.Windows.Forms.Timer saveTimer;
@@ -61,12 +63,16 @@ public class MainForm : Form
     FormWindowState lastVisibleState = FormWindowState.Normal;
     DateTime lastBalloon = DateTime.MinValue;
     Slot balloonSlot;
+    bool balloonSniper;
+    readonly List<SniperFound> foundQueue = new();
+    System.Windows.Forms.Timer foundTimer, trayHideTimer;
 
     Slot Active => slots[state.ActiveSlot];
 
     public MainForm()
     {
         state = AppState.Load();
+        sniper = new Sniper(state, () => slots.Where(s => !s.Closed && s.Core != null).Select(s => (s.S, s.Core)), SaveNow);
 
         Text = "PokeIdle Multi" + (Program.Diagnostic ? "  [DIAGNÓSTICO]" : "");
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -138,6 +144,9 @@ public class MainForm : Form
         var extButton = new IconButton(Glyph.Puzzle);
         extButton.Click += (_, _) => ShowExtensionsMenu(extButton);
         tips.SetToolTip(extButton, "Páginas das extensões instaladas (ex.: Cockpit), com o login da conta ativa");
+        sniperButton = new IconButton(Glyph.Shop, "Sniper");
+        sniperButton.Click += (_, _) => OpenSniper();
+        tips.SetToolTip(sniperButton, "Sniper do mercado: compra itens no preço que você definir");
         livesButton = new IconButton(Glyph.Video, "Lives");
         livesButton.Click += (_, _) => ShowLivesMenu(livesButton);
         tips.SetToolTip(livesButton, "Assistir lives da Twitch e da Kick para juntar pontos do canal");
@@ -149,7 +158,7 @@ public class MainForm : Form
         {
             new ToolGroup(zoomOut, zoomButton, zoomIn, muteButton),
             new ToolGroup(reload, reloadAll, home),
-            new ToolGroup(gridButton, keepActiveButton, livesButton, extButton, settings, help),
+            new ToolGroup(gridButton, keepActiveButton, sniperButton, livesButton, extButton, settings, help),
         });
 
         // Ordem importa no WinForms: o último adicionado é encaixado primeiro.
@@ -181,6 +190,12 @@ public class MainForm : Form
         tray.DoubleClick += (_, _) => RestoreFromTray();
         tray.BalloonTipClicked += (_, _) =>
         {
+            if (balloonSniper)
+            {
+                if (inTray) RestoreFromTray();
+                OpenSniper(history: true);
+                return;
+            }
             RestoreFromTray();
             if (balloonSlot != null && slots.Contains(balloonSlot)) SetActive(balloonSlot.Index);
         };
@@ -190,7 +205,7 @@ public class MainForm : Form
         saveTimer.Start();
 
         Shown += async (_, _) => await InitAsync();
-        FormClosing += (_, _) => { CaptureWindow(); SaveNow(); lives?.Dispose(); };
+        FormClosing += (_, _) => { CaptureWindow(); SaveNow(); lives?.Dispose(); sniper.Dispose(); };
         FormClosed += (_, _) => tray.Dispose();
         // Voltou para a janela: a conta que está na tela já foi "vista".
         Activated += (_, _) => ClearAlerts(Active);
@@ -259,6 +274,9 @@ public class MainForm : Form
         lives = new LiveWatcher(this, state, () => slots.Select(s => s.S),
             profile => slots.FirstOrDefault(s => s.S.Profile == profile && !s.Closed)?.Core?.CookieManager);
         lives.Changed += UpdateLivesButton;
+        sniper.Changed += UpdateSniperButton;
+        sniper.Found += OnSniperFound;
+        UpdateSniperButton();
         UpdateLivesButton();
         ProcessMonitor.Start(() => new[] { ("jogo", env), ("lives", lives?.Env) });
     }
@@ -294,6 +312,8 @@ public class MainForm : Form
         {
             SetupSlot(slot);
             await ApplyFpsAsync(slot); // limite de FPS registrado ANTES de carregar o jogo
+            if (state.MaxEconomy) await SetupExtTimersAsync(slot); // extensões com hora exata mesmo na economia
+            await sniper.AttachAsync(slot.S, slot.Core); // sniper do mercado (só age com regras e ligado)
             await LoadExtensionsAsync(slot, extensions, extErrors); // idem: extensões entram antes da página
             if (slot.Closed) return;
             // Diagnóstico: marca cada página com o número da conta, para o script de medição saber quem é quem.
@@ -441,6 +461,7 @@ public class MainForm : Form
         UpdateTitle();
         SetActive(state.ActiveSlot);
         SaveNow();
+        sniper.PushAll(); // as contas que compram mudaram (divisão dos anúncios)
         if (forget && lives != null) { await lives.ForgetAccountAsync(slot.S.Profile); SaveNow(); }
         else if (slot.S.WatchLives) lives?.CheckNow(); // as lives desta conta fecham junto
     }
@@ -778,6 +799,88 @@ public class MainForm : Form
         return n == 0 ? "Nenhuma live aberta" : $"{n} live{(n > 1 ? "s" : "")} em {accounts} conta{(accounts > 1 ? "s" : "")}";
     }
 
+    // ================= Sniper do mercado =================
+
+    void OpenSniper(bool history = false)
+    {
+        if (sniperForm != null && !sniperForm.IsDisposed)
+        {
+            if (sniperForm.WindowState == FormWindowState.Minimized) sniperForm.WindowState = FormWindowState.Normal;
+            if (history) sniperForm.ShowHistory();
+            sniperForm.Activate();
+            return;
+        }
+        sniperForm = new SniperForm(sniper, () => slots.Where(s => !s.Closed).Select(s => s.S).ToList(),
+            () => state.ClosedSlots.ToList(), SaveNow);
+        sniperForm.FormClosed += (_, _) => sniperForm = null;
+        if (history) sniperForm.ShowHistory();
+        sniperForm.Show(this);
+    }
+
+    // ---- Aviso do Windows: anúncio dentro do teto ----
+    // Junta o que chegar em 1,5 s num aviso só (vários anúncios de uma vez não viram uma fila de avisos).
+    void OnSniperFound(SniperFound f)
+    {
+        foundQueue.Add(f);
+        if (foundTimer == null)
+        {
+            foundTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            foundTimer.Tick += (_, _) => { foundTimer.Stop(); ShowFound(); };
+        }
+        if (!foundTimer.Enabled) foundTimer.Start();
+    }
+
+    void ShowFound()
+    {
+        if (foundQueue.Count == 0 || !state.Sniper.Notificar) { foundQueue.Clear(); return; }
+        var list = foundQueue.ToList();
+        foundQueue.Clear();
+        var br = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
+        string Price(SniperFound x) => $"{x.Preco.ToString("N0", br)} {(x.Gemas ? "gemas" : "coins")}";
+        string title, text;
+        if (list.Count == 1)
+        {
+            var x = list[0];
+            int secs = (int)Math.Round((x.LiberaEm - DateTime.Now).TotalSeconds);
+            title = $"Sniper: {x.Nome} no seu teto";
+            text = $"{Price(x)}{(x.Qtd > 1 ? $" × {x.Qtd.ToString("N0", br)}" : "")}" +
+                   (secs > 1 ? $" · libera em {(secs >= 60 ? $"{secs / 60} min {secs % 60:00} s" : $"{secs} s")}" : " · já liberado") +
+                   (x.Vendedor.Length > 0 ? $" · de {x.Vendedor}" : "");
+        }
+        else
+        {
+            title = $"Sniper: {list.Count} anúncios no seu teto";
+            text = string.Join("\n", list.Take(4).Select(x => $"{x.Nome}: {Price(x)}")) + (list.Count > 4 ? $"\n+ {list.Count - 4} outro(s)" : "");
+        }
+        text += "\nClique para ver o histórico.";
+        // O aviso sai pelo ícone da bandeja; se ele estiver escondido, aparece só enquanto o aviso estiver na tela.
+        if (!tray.Visible)
+        {
+            tray.Visible = true;
+            if (trayHideTimer == null)
+            {
+                trayHideTimer = new System.Windows.Forms.Timer { Interval = 12000 };
+                trayHideTimer.Tick += (_, _) => { trayHideTimer.Stop(); if (!inTray) tray.Visible = false; };
+            }
+            trayHideTimer.Stop();
+            trayHideTimer.Start();
+        }
+        else if (trayHideTimer?.Enabled == true) { trayHideTimer.Stop(); trayHideTimer.Start(); }
+        balloonSniper = true;
+        lastBalloon = DateTime.Now;
+        tray.ShowBalloonTip(6000, title, text, ToolTipIcon.Info);
+    }
+
+    void UpdateSniperButton()
+    {
+        var c = state.Sniper;
+        bool on = c.Ativo && c.Contas.Count > 0 && c.Regras.Any(r => r.Ativa);
+        sniperButton.Toggled = on;
+        tips.SetToolTip(sniperButton, on
+            ? $"Sniper ligado: {c.Regras.Count(r => r.Ativa)} itens, {c.Contas.Count} conta(s) comprando"
+            : "Sniper do mercado: compra itens no preço que você definir");
+    }
+
     void UpdateLivesButton()
     {
         if (IsDisposed) return;
@@ -1078,6 +1181,77 @@ public class MainForm : Form
         foreach (var s in slots) _ = ApplyFpsAsync(s);
     }
 
+    // ================= Timers pontuais para extensões (com a Economia máxima) =================
+    // Na Economia máxima o navegador só roda os timers das contas escondidas ~1x por segundo. Para o jogo
+    // tudo bem, mas extensões que agem na hora exata (ex.: o sniper do Rotom, que tenta comprar 0,1 s,
+    // 0,7 s e 1,5 s depois de um anúncio liberar) chegam atrasadas. Este script desvia só os setTimeout
+    // curtos chamados por EXTENSÕES, e só com a conta escondida: quem conta o tempo é o app, que avisa a
+    // página por mensagem (mensagens não são freadas). O resto da página continua na economia.
+    const string ExtTimerScript = """
+        (() => {
+          if (window !== window.top || window.__pmExtTimers || !(window.chrome && window.chrome.webview)) return;
+          window.__pmExtTimers = true;
+          const wv = window.chrome.webview;
+          const nativeSet = window.setTimeout, nativeClear = window.clearTimeout;
+          const pending = new Map();
+          let nextId = 2000000000; // longe dos ids do navegador
+          wv.addEventListener('message', e => {
+            const d = e.data;
+            if (!d || typeof d.pmTimer !== 'number') return;
+            const run = pending.get(d.pmTimer);
+            if (!run) return;
+            pending.delete(d.pmTimer);
+            try { run(); } catch (err) { nativeSet(() => { throw err; }); }
+          });
+          // Quem chamou? Só a pilha curta: [este teste, setTimeout, quem chamou].
+          const fromExtension = () => {
+            const lim = Error.stackTraceLimit;
+            Error.stackTraceLimit = 4;
+            const st = new Error().stack || '';
+            Error.stackTraceLimit = lim;
+            const lines = st.split('\n');
+            return lines.length > 3 && lines[3].includes('chrome-extension://');
+          };
+          window.setTimeout = function (fn, ms, ...args) {
+            if (document.hidden && typeof fn === 'function' && ms > 0 && ms <= 10000 && fromExtension()) {
+              const id = nextId++;
+              pending.set(id, () => fn.apply(window, args));
+              wv.postMessage({ pmTimer: id, ms: Math.round(ms) });
+              return id;
+            }
+            return nativeSet.apply(window, arguments);
+          };
+          window.clearTimeout = function (id) {
+            if (pending.delete(id)) return;
+            return nativeClear.apply(window, arguments);
+          };
+        })();
+        """;
+
+    /// <summary>Liga os timers pontuais das extensões nesta conta (só faz sentido com a Economia máxima).</summary>
+    async Task SetupExtTimersAsync(Slot slot)
+    {
+        var core = slot.Core;
+        core.WebMessageReceived += async (_, e) =>
+        {
+            int id, ms;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+                var r = doc.RootElement;
+                if (r.ValueKind != System.Text.Json.JsonValueKind.Object
+                    || !r.TryGetProperty("pmTimer", out var idEl) || !idEl.TryGetInt32(out id)
+                    || !r.TryGetProperty("ms", out var msEl) || !msEl.TryGetInt32(out ms)) return;
+            }
+            catch { return; }
+            if (!e.Source.StartsWith("https://pokeidle.io/", StringComparison.OrdinalIgnoreCase)) return;
+            await Task.Delay(Math.Clamp(ms, 1, 10000));
+            if (slot.Closed || slot.Core != core) return;
+            try { core.PostWebMessageAsJson($"{{\"pmTimer\":{id}}}"); } catch { }
+        };
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(ExtTimerScript);
+    }
+
     // ================= Layout =================
 
     void LayoutSlots()
@@ -1352,6 +1526,7 @@ public class MainForm : Form
         {
             lastBalloon = DateTime.Now;
             balloonSlot = s;
+            balloonSniper = false;
             string vezes = s.Alerts == 1 ? "1 vez" : $"{s.Alerts} vezes";
             tray.ShowBalloonTip(4000, s.S.Name, $"Tocou um som ({vezes}). Clique para abrir.", ToolTipIcon.Info);
         }
